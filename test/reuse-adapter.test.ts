@@ -57,7 +57,7 @@ test("reuse capability checks are independent of the background review provider 
   assert.equal(detectReuseCapabilities(ctx).supported, true);
   delete ctx.session.hook;
   assert.deepEqual(detectReuseCapabilities(ctx).missing, ["session.hook"]);
-  ctx.app.version = "2.3.0";
+  ctx.app.version = "2.5.0";
   assert.ok(detectReuseCapabilities(ctx).missing.some((name: string) => name.startsWith("host.version:")));
 });
 

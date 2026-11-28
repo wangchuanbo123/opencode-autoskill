@@ -23,7 +23,7 @@ Migration preserves legacy files and refuses active queues. Stop every host firs
 Host configuration does not establish that hooks are trusted or executing.
 `;
 function parse(args) {
-  const values = new Set(["host", "project", "event", "binary", "package", "opencode", "context-token"]), flags = new Set(["all", "dry-run", "prune", "rollback", "help", "human"]);
+  const values = new Set(["host", "project", "event", "binary", "package", "opencode", "opencode-major", "context-token"]), flags = new Set(["all", "dry-run", "prune", "rollback", "help", "human"]);
   const options = {}, positional = [];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]; if (arg === "-h") { options.help = true; continue; }
@@ -94,13 +94,17 @@ export async function runPortableCli(args, io = { out: value => process.stdout.w
   if (options.rollback) throw new Error("--rollback is only valid for migrate.");
   if (options.prune && command !== "sync") throw new Error("--prune is only valid for sync.");
   const hosts = options.all ? portableHosts : [normalizeHost(options.host ?? "generic")];
+  const major = options["opencode-major"];
+  if (major && (!["1", "2"].includes(major) || !hosts.includes("opencode"))) throw new Error("--opencode-major requires OpenCode and a value of 1 or 2.");
+  const binary = options.opencode ?? options.binary;
+  const nativeFlags = [...(major ? ["--opencode-major", major] : []), ...(binary ? ["--opencode", binary] : [])];
   if (["install", "uninstall", "enable", "disable"].includes(command)) {
     const apply = async (host, preview) => {
       if (host === "opencode") {
         const { runCli } = await import("./cli.mjs");
         const native = [];
         const update = await withNativeAdapterUpdate(root, command === "install" || command === "enable", preview, async () => {
-          const code = await runCli([command, "--project", root, ...(preview ? ["--dry-run"] : []), ...(options.package ? ["--package", options.package] : [])], { out: value => native.push(value), error: io.error });
+          const code = await runCli([command, "--project", root, ...nativeFlags, ...(preview ? ["--dry-run"] : []), ...(options.package ? ["--package", options.package] : [])], { out: value => native.push(value), error: io.error });
           if (code !== 0) throw new Error("Native OpenCode configuration command failed."); return code;
         });
         return { host, result: native.map(value => { try { return JSON.parse(value); } catch { return value; } }), ...(update.neutralAdapter ? { neutralAdapter: update.neutralAdapter } : {}) };
@@ -134,13 +138,13 @@ export async function runPortableCli(args, io = { out: value => process.stdout.w
     output(options.all ? results : results[0]); return 0;
   }
   if (command === "sync") { const results = []; for (const host of hosts) results.push(await syncNativeSkills({ root, host, dryRun, prune: options.prune === true })); output(options.all ? results : results[0]); return 0; }
-  if (command === "doctor") { const results = []; for (const host of hosts) results.push(await doctorHost({ root, host, binary: options.binary ?? options.opencode })); output(options.all ? results : results[0]); return 0; }
+  if (command === "doctor") { const results = []; for (const host of hosts) results.push(await doctorHost({ root, host, binary: options.binary ?? options.opencode, opencodeMajor: major })); output(options.all ? results : results[0]); return 0; }
   if (["hook", "serve", "worker", "review", "status"].includes(command)) {
     if (hosts[0] === "opencode") {
       if (command !== "status") throw new Error(`OpenCode ${command} uses the native plugin. Run autoskill_review inside the host, or select a portable host.`);
       const { runCli } = await import("./cli.mjs");
-      if (!options.human) return runCli(["status", "--runtime", "--project", root], io);
-      const native = [], code = await runCli(["status", "--runtime", "--project", root], { out: value => native.push(value), error: io.error });
+      if (!options.human) return runCli(["status", "--runtime", "--project", root, ...nativeFlags], io);
+      const native = [], code = await runCli(["status", "--runtime", "--project", root, ...nativeFlags], { out: value => native.push(value), error: io.error });
       for (const value of native) { try { output(JSON.parse(value)); } catch { io.out(String(value)); } }
       return code;
     }

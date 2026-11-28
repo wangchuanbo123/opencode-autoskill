@@ -4,6 +4,23 @@ import { setTimeout as delay } from "node:timers/promises";
 // of their lock waits the same deadline without changing long-lived SDK callers.
 const operations = new AsyncLocalStorage();
 export function operationSignal() { return operations.getStore(); }
+/** Some local host methods lack request options; cancellation still bounds our wait. */
+export async function abortable(signal, operation) {
+    signal.throwIfAborted();
+    let onAbort;
+    try {
+        return await Promise.race([operation(), new Promise((_, reject) => {
+                onAbort = () => reject(signal.reason ?? new DOMException("Operation aborted", "AbortError"));
+                signal.addEventListener("abort", onAbort, { once: true });
+                if (signal.aborted)
+                    onAbort();
+            })]);
+    }
+    finally {
+        if (onAbort)
+            signal.removeEventListener("abort", onAbort);
+    }
+}
 export function checkOperation() { operationSignal()?.throwIfAborted(); }
 export async function operationDelay(ms) {
     await delay(ms, undefined, { signal: operationSignal() });

@@ -8,7 +8,8 @@ Node.js >=22.18 is required. Adapters run locally, and the working directory and
 
 | Platform | Automatic reuse | Automatic capture and distillation | Verification |
 |---|---|---|---|
-| OpenCode | Native prompt/context hooks | Native plugin and host model | Real OpenCode 2.2.7 host smoke tests passed on Windows with a local mock model service |
+| OpenCode v1 | Native chat hooks supply temporary references for the current task | The adapter reads session and tool records and sends eligible reviews to the configured reviewer | Windows host tests passed on 1.18.29 and 1.19.6 with local mock models, including publication after idle, body reuse on a later task and the native status tool |
+| OpenCode v2 | Native prompt and context hooks | The host supplies session evidence, stateless model calls and a skill catalog reload | Windows host tests passed on 2.2.7, 2.3.2 and 2.4.2 with a local mock model, including crash recovery, catalog filtering and task isolation |
 | Claude Code | Additional context through UserPromptSubmit | Tool hooks, Stop, and an independent reviewer | Normalization fixtures, actual hook subprocesses, and the worker/MCP integration passed; the native Claude client was not tested |
 | Codex | Additional context through UserPromptSubmit | Tool hooks, Stop/Interrupt, and an independent reviewer | Fixtures and subprocess/MCP reuse passed; a complete native Codex session was not tested |
 | Gemini CLI | Context for the current turn through BeforeAgent | BeforeTool/AfterTool/AfterAgent and an independent reviewer | Normalization and installation fixtures passed; the native client was not tested |
@@ -34,6 +35,8 @@ node bin/autoskill.mjs doctor --all --project D:\your-project
 ```
 
 When installing the package through npm, you can also invoke `autoskill` directly. `claude` is an alias for `claude-code`, and `mcp` is an alias for `generic`. `--all` installs every adapter, including the existing OpenCode configuration. Usually, install only the platforms you use.
+
+For native OpenCode installation, use `node bin/autoskill.mjs install --project <directory>`. The installer reads the existing OpenCode configuration, then checks the local CLI version if needed. With neither signal it uses v2. Use `--opencode-major 1` or `--opencode-major 2` to select a format explicitly. [v1 configuration](examples/opencode-v1.jsonc) · [v2 configuration](examples/opencode.jsonc)
 
 The installer adds only the fields and hooks it manages, preserving other configuration. It refuses to overwrite managed fields that have been edited manually. Windows hooks use an explicit PowerShell encoded launcher that supports spaces, Chinese characters, single quotes, and shell metacharacters. The core logic still runs in Node.
 
@@ -110,14 +113,14 @@ Installation generates `.autoskill/config.json`. Credentials are referenced thro
 }
 ```
 
-The model service must support Chat Completions, JSON object output, and the `temperature`/`max_tokens` parameters. `baseUrl` is the API prefix; the client appends `/chat/completions`. Remote endpoints must use HTTPS. HTTP is allowed only on loopback for local models or mock services. No external paid model is called unless configured. The native OpenCode adapter continues to use its host model interface.
+The model service must support Chat Completions, JSON object output, and the `temperature`/`max_tokens` parameters. `baseUrl` is the API prefix; the client appends `/chat/completions`. Remote endpoints must use HTTPS. HTTP is allowed only on loopback for local models or mock services. No external paid model is called unless configured. OpenCode v1 accepts this reviewer in either the shared configuration or its native plugin options, with the native options taking precedence. OpenCode v2 uses the host's own model interface.
 
 ```powershell
 $env:AUTOSKILL_REVIEW_API_KEY = '<your-key>'
 node bin/autoskill.mjs doctor --host codex --project D:\your-project
 ```
 
-Provide the variable in the environment that launches the host. The plugin does not read other platforms' private login files. Without a configured reviewer, retrieval, loading, and evidence queuing remain available. Automatic review reports `model_backend_unconfigured` or `model_credential_missing` rather than inventing a completed result.
+Provide the variable in the environment that launches the host. When the service is missing, portable hook adapters can queue evidence for later review. OpenCode v1 keeps local skill retrieval and loading available. Its review tool reports `model_backend_unconfigured` or `model_credential_missing`, and automatic review starts after the reviewer is configured and the host is reloaded.
 
 Existing project/user budgets apply by default. If you set `providerAllowlist`, include the portable reviewer's provider ID, `autoskill-reviewer`.
 
@@ -144,7 +147,7 @@ node bin/autoskill.mjs sync --host codex --project D:\your-project --dry-run
 node bin/autoskill.mjs sync --host codex --project D:\your-project
 ```
 
-Export destinations are Claude `.claude/skills`, Codex `.agents/skills`, Gemini `.gemini/skills`, Cursor `.cursor/skills`, and OpenCode `.opencode/skills`. Managed provenance and body hashes must match. Manually edited copies are listed as conflicts and are not overwritten. `--prune` removes only obsolete copies that are in the export manifest and still match their hashes. Hosts may discover multiple directories, so avoid manually duplicating skills with the same name. The OpenCode adapter validates and associates managed export aliases.
+Export destinations are Claude `.claude/skills`, Codex `.agents/skills`, Gemini `.gemini/skills`, Cursor `.cursor/skills`, and OpenCode `.opencode/skills`. Managed provenance and body hashes must match. Manually edited copies are listed as conflicts and are not overwritten. `--prune` removes only obsolete copies that are in the export manifest and still match their hashes. Hosts may discover multiple directories, so avoid manually duplicating skills with the same name. The OpenCode v2 adapter validates and associates managed export aliases. On v1, AutoSkill reads skills directly from the project store. Native rediscovery follows the v1 host lifecycle.
 
 Optional skill compatibility declarations are stored in `metadata.autoskill-compatibility`:
 
@@ -220,11 +223,14 @@ No system daemon is installed. After the host closes, an independent worker can 
 ```powershell
 npm run check
 npm test
+$env:OPENCODE_V1_BIN = 'D:\tools\opencode-v1\opencode.exe'
+npm run smoke:v1
+$env:OPENCODE_BIN = 'D:\tools\opencode-v2\opencode.exe'
 npm run smoke
 npm run smoke:reuse
 npm run smoke:portable
 npm pack --pack-destination artifacts
-npm run package-check -- .\artifacts\opencode-autoskill-0.4.0.tgz
+npm run package-check -- .\artifacts\opencode-autoskill-0.5.0.tgz
 ```
 
 `smoke:portable` uses temporary projects, actual hook CLI/worker/MCP subprocesses, and a local mock reviewer to verify Claude → Codex saving, reuse, and feedback without external credentials. It verifies the integration, not native-client acceptance, real model quality, or compatibility across operating systems.

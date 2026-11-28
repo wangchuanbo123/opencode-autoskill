@@ -34,8 +34,10 @@ try {
   assert.equal(manifest.version, ownManifest.version);
   assert.deepEqual(manifest.dependencies, ownManifest.dependencies);
   await assert.rejects(fs.access(path.join(host, "node_modules", "@opencode", "plugin")));
+  await assert.rejects(fs.access(path.join(host, "node_modules", "@opencode-ai", "plugin")));
   const plugin = (await import(pathToFileURL(path.join(installed, "dist", "index.js")).href)).default;
   assert.equal(plugin.id, "opencode-autoskill"); assert.equal(typeof plugin.setup, "function");
+  assert.equal(typeof plugin.server, "function");
   const cli = path.join(installed, "bin", "autoskill.mjs");
   const config = path.join(project, "opencode.jsonc");
   await fs.writeFile(config, '{\n  // retained project option\n  "share": "disabled",\n  "plugins": []\n}\n');
@@ -45,12 +47,18 @@ try {
   assert.equal((await command("enable")).enabled, true);
   await command("uninstall"); assert.equal((await command("status")).installed, false);
   assert.match(await fs.readFile(config, "utf8"), /retained project option/);
+  await fs.writeFile(config, '{"plugin":["another-plugin"]}\n');
+  await command("install"); assert.equal((await command("status")).opencodeMajor, 1);
+  const v1Entry = JSON.parse(await fs.readFile(config, "utf8")).plugin[1];
+  assert.deepEqual(v1Entry, [pathToFileURL(installed).href, { enabled: true }]);
+  await command("uninstall"); assert.deepEqual(JSON.parse(await fs.readFile(config, "utf8")).plugin, ["another-plugin"]);
   const evaluation = await run(process.execPath, [path.join(installed, "scripts", "evaluate.mjs")]);
   const smoke = await run(process.execPath, [path.join(installed, "scripts", "smoke.mjs")]);
+  const v1Smoke = process.env.OPENCODE_V1_BIN ? await run(process.execPath, [path.join(installed, "scripts", "smoke-v1.mjs")]) : undefined;
   const reuseSmoke = await run(process.execPath, [path.join(installed, "scripts", "reuse-smoke.mjs")]);
   const portableSmoke = await run(process.execPath, [path.join(installed, "scripts", "portable-smoke.mjs")]);
   console.log(JSON.stringify({ passed: true, tarball: path.basename(artifact), version: manifest.version, productionDependencies: Object.keys(manifest.dependencies),
-    isolatedInstall: true, cliLifecycle: true, evaluation: JSON.parse(evaluation), hostSmoke: smoke.trim(), reuseHostSmoke: reuseSmoke.trim(), portableSmoke: JSON.parse(portableSmoke) }, null, 2));
+    isolatedInstall: true, cliLifecycle: true, evaluation: JSON.parse(evaluation), hostSmoke: smoke.trim(), v1HostSmoke: v1Smoke?.trim(), reuseHostSmoke: reuseSmoke.trim(), portableSmoke: JSON.parse(portableSmoke) }, null, 2));
 } finally {
   if (path.dirname(temporary) === path.resolve(os.tmpdir()) && path.basename(temporary).startsWith("autoskill-package-check-")) await fs.rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

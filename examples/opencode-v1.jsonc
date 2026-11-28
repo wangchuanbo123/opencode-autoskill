@@ -1,0 +1,17 @@
+{
+  // OpenCode v1. Use the absolute path to your built AutoSkill package.
+  "plugin": [
+    [
+      "file:///D:/plugins/opencode-autoskill",
+      {
+        // Optional for local reuse. Configure a deployed Chat Completions model to review completed tasks.
+        "reviewer": {
+          "type": "openai-compatible",
+          "baseUrl": "https://api.example.com/v1",
+          "model": "your-deployed-model-id",
+          "apiKeyEnv": "AUTOSKILL_REVIEW_API_KEY"
+        }
+      }
+    ]
+  ]
+}

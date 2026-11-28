@@ -8,6 +8,7 @@ import { resolveStorageLayout } from "../../storage-layout.js";
 import { readPortableConfig, readSafeFile, sha256 } from "../../portable/install.js";
 import { SkillStore } from "../../skills.js";
 import { sqliteBusy } from "../../sqlite.js";
+import { abortable } from "../../operation-context.js";
 
 type SessionInfo = Awaited<ReturnType<Plugin.Context["session"]["get"]>>;
 type SessionRecords = Awaited<ReturnType<Plugin.Context["session"]["context"]>>;
@@ -60,8 +61,9 @@ export function detectCapabilities(ctx: Plugin.Context): HostCapabilities {
     ["skill.list", ctx.skill?.list], ["skill.reload", ctx.skill?.reload],
     ["event.subscribe", ctx.event?.subscribe], ["tool.transform", ctx.tool?.transform],
   ].filter(([, value]) => typeof value !== "function").map(([name]) => String(name));
-  if (!version || Number(version[1]) !== 2 || Number(version[2]) !== 2 || Number(version[3]) < 7) {
-    missing.push("host.version: requires >=2.2.7 <2.3.0");
+  const minor = version ? Number(version[2]) : 0;
+  if (!version || Number(version[1]) !== 2 || minor < 2 || minor > 4 || (minor === 2 && Number(version[3]) < 7)) {
+    missing.push("host.version: requires >=2.2.7 <2.5.0");
   }
   return { hostVersion, supported: missing.length === 0, missing };
 }
@@ -97,19 +99,6 @@ export function filterManagedSkillCatalog(text: string, managedIds: ReadonlySet<
     for (const row of rows.reverse()) if (managedIds.has(ids.get(row.index!)!)) output = output.slice(0, row.index) + output.slice(row.index! + row[0].length);
     return `<available_skills>${output}</available_skills>`;
   });
-}
-
-/** Some local host methods lack request options; cancellation still bounds our wait. */
-async function abortable<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted();
-  let onAbort: (() => void) | undefined;
-  try {
-    return await Promise.race([operation(), new Promise<never>((_, reject) => {
-      onAbort = () => reject(signal.reason ?? new DOMException("Operation aborted", "AbortError"));
-      signal.addEventListener("abort", onAbort, { once: true });
-      if (signal.aborted) onAbort();
-    })]);
-  } finally { if (onAbort) signal.removeEventListener("abort", onAbort); }
 }
 
 async function reconnectDelay(ms: number, signal: AbortSignal): Promise<void> {

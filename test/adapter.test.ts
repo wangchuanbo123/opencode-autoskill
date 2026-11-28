@@ -159,13 +159,13 @@ function harness(overrides = {}) {
   return { ctx, tools, engine };
 }
 
-test("capability checks enforce the tested API range and expose missing methods", async () => {
+test("capability checks enforce the supported version range and expose missing methods", async () => {
   const { ctx, engine, tools } = harness();
   assert.equal(detectCapabilities(ctx).supported, true);
-  for (const version of ["2.2.8", "v2.2.7", "2.2.7+build"]) {
+  for (const version of ["2.2.8", "v2.2.7", "2.2.7+build", "2.3.0", "2.4.2"]) {
     assert.equal(detectCapabilities({ ...ctx, app: { version } }).supported, true);
   }
-  for (const version of [undefined, "dev", "2.2.6", "2.3.0", "3.0.0", "2.2.7-beta.1"]) {
+  for (const version of [undefined, "dev", "2.2.6", "2.5.0", "3.0.0", "2.2.7-beta.1"]) {
     assert.equal(detectCapabilities({ ...ctx, app: { version } }).supported, false);
   }
   let subscribed = false;

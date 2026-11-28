@@ -1,4 +1,5 @@
 {
+  // OpenCode v2. For v1 use examples/opencode-v1.jsonc.
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {

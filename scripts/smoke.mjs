@@ -264,7 +264,7 @@ export default { id: "autoskill-smoke-fixture", async setup(ctx) {
     state = await queue.read();
     assert.ok(Object.values(state.jobs).some((job) => job.sessionId === created.id && job.status === "running" && job.attempts === 1), "live review must be durably claimed before a crash");
     assert.equal(state.capabilities.supported, true);
-    assert.equal(state.capabilities.hostVersion, "2.2.7");
+    assert.equal(state.capabilities.hostVersion, serverInfo.version);
   } finally { queue.close(); }
   await stopServer();
   hostPhase = "restart-recovery";

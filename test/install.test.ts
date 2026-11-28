@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { pathToFileURL } from "node:url";
 import { parse } from "jsonc-parser";
 import { runCli } from "../bin/autoskill.mjs";
 
@@ -74,6 +75,40 @@ test("global and explicit config cannot mix and never create either scope", asyn
   assert.equal(await fs.readFile(file, "utf8"), '{"model":"unchanged"}');
   assert.equal(await fs.readdir(root).then(entries => entries.includes("global-config")), false);
   await assert.rejects(fs.access(privateState!));
+});
+
+test("v1 install auto-detects singular plugin, preserves tuple options and uninstalls cleanly", async t => {
+  const { args, project, pkg } = await fixture(t);
+  const file = path.join(project, "opencode.jsonc");
+  const options = { minToolCalls: 12, enabled: false };
+  const original = JSON.stringify({ plugin: ["keep", ["opencode-autoskill", options]], model: "unchanged" });
+  await fs.writeFile(file, original);
+  const read = async () => parse(await fs.readFile(file, "utf8"));
+  await assert.rejects(runCli(["install", ...args, "--opencode-major", "2"], silent), /--opencode-major/);
+  assert.equal(await fs.readFile(file, "utf8"), original);
+  await runCli(["install", ...args], silent);
+  const reference = pathToFileURL(pkg).href;
+  assert.deepEqual(await read(), { plugin: ["keep", [reference, options]], model: "unchanged" });
+  const once = await fs.readFile(file, "utf8");
+  await runCli(["install", ...args], silent);
+  assert.equal(await fs.readFile(file, "utf8"), once);
+  await runCli(["enable", ...args], silent);
+  assert.deepEqual((await read()).plugin[1], [reference, { ...options, enabled: true }]);
+  await runCli(["uninstall", ...args], silent);
+  assert.deepEqual(await read(), { plugin: ["keep"], model: "unchanged" });
+});
+
+test("portable OpenCode install forwards an explicit v1 major for an empty project", async t => {
+  const { args, project, pkg } = await fixture(t);
+  const { runPortableCli } = await import("../bin/portable-cli.mjs");
+  const flags = ["--host", "opencode", "--opencode-major", "1", ...args];
+  await runPortableCli(["install", ...flags], silent);
+  const file = path.join(project, "opencode.jsonc");
+  const read = async () => parse(await fs.readFile(file, "utf8"));
+  const schema = "https://opencode.ai/config.json";
+  assert.deepEqual(await read(), { $schema: schema, plugin: [[pathToFileURL(pkg).href, { enabled: true }]] });
+  await runPortableCli(["uninstall", ...flags], silent);
+  assert.deepEqual(await read(), { $schema: schema, plugin: [] });
 });
 
 test("migration recognizes package identity, preserves options, and consolidates duplicates", async t => {
@@ -202,6 +237,50 @@ test("doctor distinguishes unavailable CLI from a supported host and never print
   assert.equal(result.supported, false);
   assert.equal(result.hostActivation, "not-observed");
   assert.doesNotMatch(JSON.stringify(result), /fake-secret-never-print/);
+});
+
+test("native installer infers v1 from a CLI shim and doctor probes the server entry and configured reviewer", async t => {
+  const { project, pkg, root, args } = await fixture(t);
+  const win = process.platform === "win32";
+  const binary = path.join(root, win ? "host probe.cmd" : "host probe");
+  await fs.writeFile(binary, win
+    ? "@echo off\r\nif not \"%1\"==\"--version\" exit /b 1\r\necho private-probe-marker\r\necho opencode v1.18.29\r\n"
+    : "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf 'private-probe-marker\\nopencode v1.18.29\\n'\n", { mode: 0o700 });
+  const flags = [...args, "--opencode", binary];
+  assert.equal(await runCli(["install", ...flags], silent), 0);
+  const file = path.join(project, "opencode.jsonc");
+  const config = parse(await fs.readFile(file, "utf8"));
+  assert.deepEqual(config.plugin, [[pathToFileURL(pkg).href, { enabled: true }]]);
+  assert.equal(config.plugins, undefined);
+  const key = "AUTOSKILL_TEST_V1_DOCTOR_KEY", saved = process.env[key];
+  process.env[key] = "private-reviewer-marker";
+  t.after(() => {
+    if (saved === undefined) delete process.env[key];
+    else process.env[key] = saved;
+  });
+  config.plugin[0][1].reviewer = { type: "openai-compatible", model: "fixture", baseUrl: "https://example.invalid/v1", apiKeyEnv: key };
+  await fs.writeFile(file, JSON.stringify(config));
+  const entry = path.join(pkg, "dist", "index.js");
+  await fs.writeFile(entry, 'export default { id: "opencode-autoskill", server() {} };\n');
+  const output: string[] = [];
+  const io = { out(line: string) { output.push(line); }, error(line: string) { output.push(line); } };
+  for (const selection of [[], ["--opencode-major", "1"]]) {
+    assert.equal(await runCli(["doctor", ...flags, ...selection], io), 0);
+    const result = JSON.parse(output.at(-1)!);
+    assert.equal(result.opencodeMajor, 1);
+    assert.equal(result.opencodeVersion, "1.18.29");
+    assert.equal(result.supported, true);
+    assert.equal(result.configurationReady, true);
+    assert.deepEqual(result.reviewer, { available: true });
+    assert.equal(result.hostActivation, "not-observed");
+  }
+  delete process.env[key];
+  await runCli(["doctor", ...flags], io);
+  assert.deepEqual(JSON.parse(output.at(-1)!).reviewer, { available: false, reasonCode: "model_credential_missing" });
+  await fs.writeFile(entry, 'export default { id: "opencode-autoskill", setup() {} };\n');
+  assert.equal(await runCli(["doctor", ...flags], io), 1);
+  assert.deepEqual(JSON.parse(output.at(-1)!).module, { loaded: true, validDefinition: false });
+  assert.doesNotMatch(output.join("\n"), /private-reviewer-marker|private-probe-marker/);
 });
 
 test("both configuration names require explicit selection", async t => {

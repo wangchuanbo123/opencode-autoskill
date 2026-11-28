@@ -46,14 +46,12 @@ async function observationFor(root, host) {
         db.close();
     }
 }
-function nativeOpenCodeStatus(root) {
+function nativeOpenCodeStatus(root, binary, major) {
     const entry = fileURLToPath(new URL("../../bin/autoskill.mjs", import.meta.url));
-    const result = spawnSync(process.execPath, [entry, "status", "--project", root], { encoding: "utf8", windowsHide: true, shell: false, timeout: 10_000, maxBuffer: 1_048_576 });
-    if (result.status !== 0)
-        return { installed: false, enabled: false, available: false };
+    const result = spawnSync(process.execPath, [entry, "doctor", "--project", root, "--opencode", binary, ...(major ? ["--opencode-major", major] : [])], { encoding: "utf8", windowsHide: true, shell: false, timeout: 20_000, maxBuffer: 1_048_576 });
     try {
         const value = JSON.parse(result.stdout);
-        return { installed: value.installed === true, enabled: value.enabled === true, matchingEntries: Number.isInteger(value.matchingEntries) ? value.matchingEntries : undefined, available: true };
+        return { installed: value.installed === true, enabled: value.enabled === true, matchingEntries: Number.isInteger(value.matchingEntries) ? value.matchingEntries : undefined, available: true, major: value.opencodeMajor, testedVersions: value.testedVersions, reviewer: value.reviewer };
     }
     catch {
         return { installed: false, enabled: false, available: false };
@@ -69,15 +67,15 @@ export async function doctorHost(input) {
     // Do not echo arbitrary stdout/stderr from a version probe: wrappers sometimes
     // print environment/configuration diagnostics before the actual version.
     const detected = probe?.status === 0, version = detected ? /\bv?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,80})?)\b/.exec(probe.stdout)?.[1] : undefined;
+    const native = host === "opencode" ? nativeOpenCodeStatus(root, binary, input.opencodeMajor) : undefined;
     const capabilities = {
-        opencode: { hooks: "native plugin contract", context: "pre-model context hook", restriction: ">=2.2.7 <2.3.0" },
+        opencode: { hooks: "native plugin contract", context: "pre-model context hook", testedVersions: native?.testedVersions },
         "claude-code": { hooks: "prompt/tool/stop", context: "UserPromptSubmit hook output", transcript: "host provided path" },
         codex: { hooks: "requires host hooks feature and trusted hook configuration", context: "host hook output; verify installed version", transcript: "host payload dependent" },
         gemini: { hooks: "BeforeAgent/AfterTool/AfterAgent", context: "BeforeAgent hook output", transcript: "host payload dependent" },
         cursor: { hooks: "prompt/tool/stop", context: "session start or post-tool only; no per-prompt pre-model injection", transcript: "optional; may be disabled", cloud: "sessionStart/sessionEnd absent; HTTP MCP result redacted" },
         generic: { hooks: false, context: "model calls MCP tools", transcript: false, automaticDistillation: false },
     };
-    const native = host === "opencode" ? nativeOpenCodeStatus(root) : undefined;
     const configuration = native ? undefined : await inspectHostInstallation(root, host);
     const installed = native ? native.installed : configuration.installed;
     const configuredEnabled = native ? native.enabled && config.adapters.opencode?.enabled !== false : config.adapters[host]?.enabled ?? false;
@@ -96,7 +94,7 @@ export async function doctorHost(input) {
         childPublication: host === "opencode" ? "core independent policy supported subject to evidence and eligibility checks" : "independent child publication unavailable; portable adapters use root-only/inherit where host evidence is verified", binary: binary || undefined, detected, version,
         verification: "static configuration and version probe only; hook execution is not verified", capabilities: capabilities[host],
         featureProbe: { helpAvailable: help?.status === 0, mcpMentioned: /\bmcp\b/i.test(help?.stdout ?? ""), hooksMentioned: /\bhooks?\b/i.test(help?.stdout ?? ""), ...(host === "codex" ? { featureListAvailable: codexFeatures?.status === 0, codexHooks: codexHookFeature ? { stage: codexHookFeature[1], enabled: codexHookFeature[2] === "true" } : "not-reported" } : {}), meaning: "CLI observations only; absence does not establish unsupported capability, presence does not verify hook execution." },
-        needsHostTrust: installed && host !== "generic", reviewer: host === "opencode" ? { type: "native-host-model", configuredByHost: true } : reviewer ? { configured: true, model: reviewer.model, credentialAvailable: reviewer.apiKeyEnv ? !!process.env[reviewer.apiKeyEnv] : undefined } : { configured: false, reason: "Portable automatic review requires a configured reviewer; MCP reuse remains available." },
+        needsHostTrust: installed && host !== "generic", reviewer: native?.major === 2 ? { type: "native-host-model", configuredByHost: true } : native?.major === 1 ? native.reviewer : reviewer ? { configured: true, model: reviewer.model, credentialAvailable: reviewer.apiKeyEnv ? !!process.env[reviewer.apiKeyEnv] : undefined } : { configured: false, reason: "Automatic review requires a configured reviewer." },
         checks: [detected || host === "generic" ? "binary-detected-or-not-required" : "binary-not-found", installed ? "configuration-installed" : configuration?.state === "drifted" ? "configuration-drifted" : configuration?.state === "inactive" ? "configuration-inactive" : "configuration-missing", "run a real host task to verify prompt/tool/stop events"] };
 }
 //# sourceMappingURL=doctor.js.map

@@ -12,6 +12,7 @@ import type { EnginePort, ReviewDecision, TaskSnapshot } from "../src/types.ts";
 import { withAssessment } from "./helpers/assessment.ts";
 import { runCli } from "../bin/autoskill.mjs";
 import { DraftStore } from "../dist/drafts.js";
+import manifest from "../package.json" with { type: "json" };
 
 const corpus = JSON.parse(await fs.readFile(new URL("../evaluation/complexity.json", import.meta.url), "utf8"));
 async function fixture(t: test.TestContext, caseId: string, overrides: Record<string, unknown> = {}) {
@@ -72,7 +73,7 @@ test("two-call nontrivial investigation triggers automatically and saves separat
   assert.equal((await f.waitTerminal(f.packet().id)).status, "saved");
   assert.equal(f.calls, 1);
   const source = JSON.parse(await fs.readFile(path.join(f.root, ".opencode/autoskill/provenance/tenant-cache-diagnosis/SOURCE.json"), "utf8"));
-  assert.equal(source.pluginVersion, "0.4.0");
+  assert.equal(source.pluginVersion, manifest.version);
   assert.equal(source.assessment.complexity.nontrivial, true);
   assert.equal(source.assessment.value.addsKnowledge, true);
   assert.equal(source.assessment.value.evidence.length, 2);

@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,7 +8,7 @@ import { parse, parseTree, findNodeAtLocation, createScanner, SyntaxKind, modify
 
 const ownPackage = fileURLToPath(new URL("../", import.meta.url));
 const ID = "opencode-autoskill";
-const TESTED_VERSION = "2.2.7";
+const TESTED_VERSIONS = { 1: ["1.18.29", "1.19.6"], 2: ["2.2.7", "2.3.2", "2.4.2"] };
 const CONFIG_COMMANDS = new Set(["install", "uninstall", "enable", "disable"]);
 const SKILL_COMMANDS = new Set(["list", "inspect", "pin", "unpin", "archive", "rollback", "restore", "adopt", "feedback", "prune"]);
 const DRAFT_COMMANDS = new Set(["list", "inspect", "publish", "discard"]);
@@ -39,7 +39,8 @@ const help = `OpenCode AutoSkill — 自动经验提炼插件
   --replace <引用>   迁移无法自动识别的旧插件引用（如已删除的 v0.1 目录）
   --runtime          查看本地队列、最近筛选结果和恢复状态，无需模型
   --dry-run          预览修改，不写配置、不调用模型、不修改技能
-  --opencode <路径>  doctor 使用指定 CLI；也可设置 OPENCODE_BIN
+  --opencode <路径>  指定用于检测版本的 CLI；也可设置 OPENCODE_BIN
+  --opencode-major <1|2>  选择 OpenCode 配置格式；默认根据项目配置和 CLI 版本判断
   --help, -h         显示帮助
 
 配置备份位于用户私有状态目录，最多保留 10 份。AUTOSKILL_STATE_HOME 可覆盖目录。
@@ -50,7 +51,7 @@ function parseArgs(args) {
   const options = {};
   const positional = [];
   const flags = new Set(["global", "runtime", "dry-run", "apply"]);
-  const values = new Set(["project", "config", "package", "replace", "opencode", "version", "outcome", "notes", "keep", "older-than", "session", "task", "query-hash", "skill-hash"]);
+  const values = new Set(["project", "config", "package", "replace", "opencode", "opencode-major", "version", "outcome", "notes", "keep", "older-than", "session", "task", "query-hash", "skill-hash"]);
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === "--help" || arg === "-h") return { command: "help", options, positional: [] };
@@ -63,6 +64,7 @@ function parseArgs(args) {
     if (options[key] !== undefined) throw new Error(`重复选项：${arg}`);
     options[key] = value;
   }
+  if (options["opencode-major"] && !["1", "2"].includes(options["opencode-major"])) throw new Error("--opencode-major 需要 1 或 2。");
   if (options.global && (options.project || options.config)) throw new Error("--global 不能与 --project 或 --config 同时使用。");
   let command = positional.shift() ?? "help";
   if (SKILL_COMMANDS.has(command)) { positional.unshift(command); command = "skills"; }
@@ -117,7 +119,10 @@ function parseConfig(text) {
   const errors = [];
   const value = parse(text, errors, { allowTrailingComma: true, disallowComments: false });
   if (errors.length || !value || typeof value !== "object" || Array.isArray(value)) throw new Error("配置必须是有效的 JSON/JSONC 对象。未写入任何修改。");
-  if (value.plugins !== undefined && !Array.isArray(value.plugins)) throw new Error("配置的 plugins 必须是数组。未写入任何修改。");
+  for (const key of ["plugin", "plugins"]) {
+    if (value[key] !== undefined && !Array.isArray(value[key])) throw new Error(`配置的 ${key} 必须是数组。未写入任何修改。`);
+  }
+  if (value.plugin && value.plugins) throw new Error("同一配置中包含 v1 的 plugin 和 v2 的 plugins，请先确认目标格式。");
   return value;
 }
 
@@ -177,8 +182,35 @@ async function manifest(target) {
   } catch { throw new Error("安装身份记录损坏；请先检查私有状态目录中的 installations 文件。"); }
 }
 
+function referenceOf(entry) {
+  return typeof entry === "string" ? entry : Array.isArray(entry) ? entry[0] : entry?.package;
+}
+
+function optionsOf(entry) {
+  return (Array.isArray(entry) ? entry[1] : entry?.options) ?? {};
+}
+
+function pluginEntry(major, entry, reference, options) {
+  if (major === 1) return [reference, options];
+  return { ...(entry && typeof entry === "object" ? entry : {}), package: reference, options };
+}
+
+function cliVersion(options) {
+  const executable = options.opencode ?? process.env.OPENCODE_BIN ?? "opencode";
+  const probe = { encoding: "utf8", timeout: 5000, windowsHide: true };
+  let result = spawnSync(executable, ["--version"], probe);
+  if (process.platform === "win32" && result.error) {
+    // npm on Windows may install a PowerShell/command shim instead of an executable.
+    const candidates = path.isAbsolute(executable) ? [executable] : (process.env.PATH ?? "").split(path.delimiter)
+      .flatMap(directory => [".ps1", ".cmd"].map(extension => path.join(directory, executable + extension)));
+    const shim = candidates.find(file => /\.(?:ps1|cmd)$/i.test(file) && existsSync(file));
+    if (shim) result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `& '${shim.replaceAll("'", "''")}' --version`], probe);
+  }
+  return result.status === 0 ? /^(?:opencode\s+)?v?(\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)\s*$/im.exec(result.stdout.trim())?.[1] : undefined;
+}
+
 async function matchesPlugin(entry, target, identity, replacement) {
-  const reference = typeof entry === "string" ? entry : entry?.package;
+  const reference = referenceOf(entry);
   if (typeof reference !== "string") return false;
   const local = localReference(reference, path.dirname(target.configPath));
   if (replacement && (reference === replacement || local && samePath(local, path.resolve(replacement)))) return true;
@@ -231,8 +263,8 @@ async function writeConfig(target, config, after) {
 function jsonEdit(text, at, value) {
   // jsonc-parser's formatted array deletion can corrupt compact string arrays.
   // Remove the exact AST element and one adjacent comma; keep all other comments.
-  if (value === undefined && at.length === 2 && at[0] === "plugins") {
-    const array = findNodeAtLocation(parseTree(text), ["plugins"]);
+  if (value === undefined && at.length === 2 && ["plugin", "plugins"].includes(at[0])) {
+    const array = findNodeAtLocation(parseTree(text), [at[0]]);
     const index = at[1];
     const node = array?.children?.[index];
     if (!node) return text;
@@ -372,9 +404,9 @@ async function recoverRuntime(root, dryRun) {
   } finally { await store.close?.(); }
 }
 
-async function moduleProbe(packageDir) {
-  const script = `import {pathToFileURL} from 'node:url';import(pathToFileURL(process.argv[1]).href).then(m=>console.log(JSON.stringify({loaded:true,validDefinition:m.default?.id==='opencode-autoskill'&&typeof m.default?.setup==='function'}))).catch(()=>{console.log(JSON.stringify({loaded:false,validDefinition:false}));process.exitCode=1});`;
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, path.join(packageDir, "dist", "index.js")], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+async function moduleProbe(packageDir, major) {
+  const script = `import {pathToFileURL} from 'node:url';import(pathToFileURL(process.argv[1]).href).then(m=>console.log(JSON.stringify({loaded:true,validDefinition:m.default?.id==='opencode-autoskill'&&typeof m.default?.[process.argv[2]]==='function'}))).catch(()=>{console.log(JSON.stringify({loaded:false,validDefinition:false}));process.exitCode=1});`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, path.join(packageDir, "dist", "index.js"), major === 1 ? "server" : "setup"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
   try { return JSON.parse((result.stdout ?? "").trim().split(/\r?\n/).at(-1)); }
   catch { return { loaded: false, validDefinition: false, error: result.error?.code ?? "MODULE_LOAD_FAILED" }; }
 }
@@ -389,7 +421,7 @@ async function otherScope(target, options) {
     let value;
     try { value = parseConfig(await fs.readFile(file, "utf8")); } catch { continue; }
     const globalTarget = { ...target, configPath: file };
-    for (const entry of value.plugins ?? []) if (await matchesPlugin(entry, globalTarget, { references: [] })) installed.push(name);
+    for (const entry of value.plugin ?? value.plugins ?? []) if (await matchesPlugin(entry, globalTarget, { references: [] })) installed.push(name);
   }
   return { inspected: true, globalInstalled: installed.length > 0, configurations: installed,
     note: installed.length ? "全局也配置了 AutoSkill，请检查宿主有效插件列表，避免重复启用。" : undefined };
@@ -467,73 +499,86 @@ export async function runCli(args, io = { out: console.log, error: console.error
     io.out(JSON.stringify(await cleanEvidence(target.root, { olderThanDays, dryRun: !!options["dry-run"] }), null, 2)); return 0;
   }
   const config = await readTarget(target);
-  const plugins = config.value.plugins ?? [];
+  const configuredMajor = config.value.plugin ? 1 : config.value.plugins ? 2 : undefined;
+  const explicitMajor = Number(options["opencode-major"]) || undefined;
+  if (explicitMajor && configuredMajor && explicitMajor !== configuredMajor) throw new Error("--opencode-major 与现有插件配置格式冲突。");
+  const version = command === "doctor" || (!explicitMajor && !configuredMajor) ? cliVersion(options) : undefined;
+  const detectedMajor = version && Number(version.split(".")[0]);
+  if (command === "install" && !explicitMajor && !configuredMajor &&
+      ((version && ![1, 2].includes(detectedMajor)) || (!version && options.opencode))) {
+    throw new Error("无法从指定 CLI 确定受支持的配置格式，请用 --opencode-major 1 或 2 指定目标。");
+  }
+  const major = explicitMajor ?? configuredMajor ?? (detectedMajor === 1 ? 1 : 2);
+  const key = major === 1 ? "plugin" : "plugins";
+  const plugins = config.value[key] ?? [];
+  const packageRef = major === 1 ? pathToFileURL(target.packageDir).href : target.packageDir.replaceAll("\\", "/");
   const identity = await manifest(target);
   const matches = [];
   for (let index = 0; index < plugins.length; index++) if (await matchesPlugin(plugins[index], target, identity, options.replace)) matches.push(index);
-  const enabled = matches.some(index => typeof plugins[index] !== "object" || plugins[index]?.options?.enabled !== false);
+  const enabled = matches.some(index => optionsOf(plugins[index]).enabled !== false);
   if (command === "status") {
     io.out(JSON.stringify({ config: target.configPath, scope: target.scope, package: target.packageDir, installed: !!matches.length, enabled,
-      matchingEntries: matches.length, migrationNeeded: matches.length > 1 || matches.some(index => (typeof plugins[index] === "string" ? plugins[index] : plugins[index].package) !== target.packageDir.replaceAll("\\", "/")),
+      opencodeMajor: major, matchingEntries: matches.length, migrationNeeded: matches.length > 1 || matches.some(index => referenceOf(plugins[index]) !== packageRef),
       ...(options.runtime ? { runtime: await runtimeState(target.root) } : {}) }, null, 2));
     return 0;
   }
   if (command === "doctor") {
-    const executable = options.opencode ?? process.env.OPENCODE_BIN ?? (process.platform === "win32" ? "opencode.exe" : "opencode");
-    const result = spawnSync(executable, ["--version"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
-    const match = (result.stdout ?? "").match(/\bv?(\d+\.\d+\.\d+)\b/);
-    const version = result.status === 0 ? match?.[1] : undefined;
-    const supported = version === TESTED_VERSION;
+    const testedVersions = TESTED_VERSIONS[major];
+    const supported = testedVersions.includes(version);
     const built = await regular(path.join(target.packageDir, "dist", "index.js"));
-    const probe = built ? await moduleProbe(target.packageDir) : { loaded: false, validDefinition: false };
-    const ownOptions = matches.length ? typeof plugins[matches[0]] === "object" ? plugins[matches[0]].options ?? {} : {} : {};
-    let effectiveOptions; let optionsError;
+    const probe = built ? await moduleProbe(target.packageDir, major) : { loaded: false, validDefinition: false };
+    const ownOptions = optionsOf(plugins[matches[0]]);
+    let effectiveOptions; let optionsError; let reviewer;
     try {
-      effectiveOptions = (await loadBuilt("config.js")).readOptions(ownOptions);
+      const { reviewer: localReviewer, ...coreOptions } = ownOptions;
+      if (major === 1) {
+        const shared = await (await loadBuilt("portable/install.js")).readPortableConfig(target.root);
+        reviewer = (await loadBuilt("portable/reviewer.js")).reviewerStatus(localReviewer ?? shared.reviewer);
+      }
+      effectiveOptions = (await loadBuilt("config.js")).readOptions(major === 1 ? coreOptions : ownOptions);
       effectiveOptions.sensitivePatterns = effectiveOptions.sensitivePatterns.map(() => "[configured fragment]");
     }
     catch (error) { optionsError = error.message; }
     const runtime = await runtimeState(target.root);
     const brokenLocalReferences = [];
     for (const entry of plugins) {
-      const reference = typeof entry === "string" ? entry : entry?.package;
+      const reference = referenceOf(entry);
       const local = localReference(reference, path.dirname(target.configPath));
       if (local && !await exists(local)) brokenLocalReferences.push(reference);
     }
     const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
     const nodeSupported = nodeMajor > 22 || nodeMajor === 22 && nodeMinor >= 18;
-    const configuredReferenceBroken = matches.some(index => brokenLocalReferences.includes(typeof plugins[index] === "string" ? plugins[index] : plugins[index].package));
+    const configuredReferenceBroken = matches.some(index => brokenLocalReferences.includes(referenceOf(plugins[index])));
     const ready = !!matches.length && matches.length === 1 && built && supported && nodeSupported && probe.validDefinition && !optionsError && !configuredReferenceBroken;
     io.out(JSON.stringify({ config: target.configPath, scope: target.scope, installed: !!matches.length, enabled, matchingEntries: matches.length,
-      built, module: probe, opencodeVersion: version ?? "unavailable", testedVersion: TESTED_VERSION, supported,
+      built, module: probe, opencodeMajor: major, opencodeVersion: version ?? "unavailable", testedVersion: supported ? version : testedVersions[0], testedVersions, supported, reviewer,
       nodeVersion: process.versions.node, nodeSupported, configurationReady: ready,
       hostActivation: runtime.capabilities ? "observed" : "not-observed", capabilities: runtime.capabilities ?? null,
       effectiveOptions, optionsError, brokenLocalReferences, otherScope: await otherScope(target, options), runtime,
       note: supported ? "已检测到已测试 CLI 版本。模块导入不等同于宿主激活；能力状态以实际运行记录为准。" : "当前 CLI 未匹配已测试版本；不会仅凭主版本号认定兼容。" }, null, 2));
-    return ready && runtime.capabilities?.supported !== false ? 0 : 1;
+    return ready && (runtime.capabilities?.supported !== false || major === 1 && runtime.reuseCapabilities?.supported === true) ? 0 : 1;
   }
   if (!CONFIG_COMMANDS.has(command)) throw new Error(`未知命令：${command}`);
   let after = config.text;
-  const references = matches.map(index => typeof plugins[index] === "string" ? plugins[index] : plugins[index].package);
+  const references = matches.map(index => referenceOf(plugins[index]));
   let action = command;
   if (command === "install") {
     await assertBuilt(target.packageDir);
     const existing = matches.length ? plugins[matches[0]] : undefined;
-    const entry = { ...(existing && typeof existing === "object" ? existing : {}), package: target.packageDir.replaceAll("\\", "/"),
-      options: { enabled: true, ...(existing && typeof existing === "object" ? existing.options ?? {} : {}) } };
+    const entry = pluginEntry(major, existing, packageRef, { enabled: true, ...optionsOf(existing) });
     if (matches.length) {
-      after = jsonEdit(after, ["plugins", matches[0]], entry);
-      for (const index of matches.slice(1).reverse()) after = jsonEdit(after, ["plugins", index], undefined);
-      action = references.length === 1 && references[0] === entry.package ? "installed" : "migrated";
-    } else after = config.value.plugins === undefined ? jsonEdit(after, ["plugins"], [entry]) : jsonEdit(after, ["plugins", plugins.length], entry);
-    references.push(entry.package);
+      after = jsonEdit(after, [key, matches[0]], entry);
+      for (const index of matches.slice(1).reverse()) after = jsonEdit(after, [key, index], undefined);
+      action = references.length === 1 && references[0] === packageRef ? "installed" : "migrated";
+    } else after = config.value[key] === undefined ? jsonEdit(after, [key], [entry]) : jsonEdit(after, [key, plugins.length], entry);
+    references.push(packageRef);
   } else if (command === "uninstall") {
-    for (const index of [...matches].reverse()) after = jsonEdit(after, ["plugins", index], undefined);
+    for (const index of [...matches].reverse()) after = jsonEdit(after, [key, index], undefined);
   } else {
     if (!matches.length) throw new Error("尚未安装 AutoSkill，请先执行 install。");
     for (const index of matches) {
-      const entry = typeof plugins[index] === "string" ? { package: plugins[index], options: {} } : plugins[index];
-      after = jsonEdit(after, ["plugins", index], { ...entry, options: { ...entry.options, enabled: command === "enable" } });
+      const entry = plugins[index];
+      after = jsonEdit(after, [key, index], pluginEntry(major, entry, referenceOf(entry), { ...optionsOf(entry), enabled: command === "enable" }));
     }
   }
   parseConfig(after);

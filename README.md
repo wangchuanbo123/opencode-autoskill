@@ -6,8 +6,8 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.4.0-2563eb)
-![OpenCode](https://img.shields.io/badge/OpenCode-%3E%3D2.2.7%20%3C2.3.0-2563eb)
+![Version](https://img.shields.io/badge/version-0.5.0-2563eb)
+![OpenCode](https://img.shields.io/badge/OpenCode-v1%20%7C%20v2-2563eb)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.18-43853d)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
 
@@ -16,7 +16,7 @@ Automatic review · Relevant skill retrieval · Evidence checks · Cross-platfor
 </div>
 
 > **An unofficial community plugin.** This project is not built by, affiliated with, or endorsed by the OpenCode team.
-> Integration tested on **Windows with OpenCode 2.2.7 and local mock models**. Other versions, clients and real-model quality have separate validation limits below.
+> AutoSkill 0.5.0 includes native adapters for OpenCode v1 and v2.
 
 ## Navigation
 
@@ -33,9 +33,9 @@ Automatic review · Relevant skill retrieval · Evidence checks · Cross-platfor
 | Use feedback carefully | Keep model usage reports, task outcomes and user ratings separate |
 | Connect multiple agents | Use a shared core, platform hooks and MCP, with explicit capability limits |
 
-AutoSkill reviews substantive tasks during normal OpenCode use. It saves reusable methods with supporting evidence, then checks whether they apply to later tasks. The workflow covers **distillation → matching → loading → use → feedback**. It runs automatically by default; no per-task confirmation or `/learn` command is required. Reuse uses the plugin API and requires no OpenCode source changes.
+AutoSkill reviews completed tasks, saves methods backed by tool evidence, and retrieves those methods for later tasks. Once a reviewer is available, eligible tasks enter review automatically.
 
-**Compatibility:** OpenCode `>=2.2.7 <2.3.0`, Node.js `>=22.18`. Version **2.2.7** has been tested; other versions within the accepted range still require validation.
+OpenCode **1.18.29, 1.19.6, 2.2.7, 2.3.2 and 2.4.2** passed automatic distillation and skill reuse tests on Windows with local mock models. The v2 adapter accepts other stable releases in `>=2.2.7 <2.5.0` after checking the required host methods. The AutoSkill CLI requires Node.js `>=22.18`.
 
 **Generated language:** skills default to Simplified Chinese (`zh-CN`). To generate English skills, set `"language": "en"` in the plugin's `options`; see [configuration](#configuration). Choosing a README language does not change runtime settings.
 
@@ -45,7 +45,8 @@ Choose the setup for your host:
 
 | Host | Setup and capabilities |
 |---|---|
-| **OpenCode** | Native automatic review and reuse; uses the host's configured model. Follow the steps below. |
+| **OpenCode v1** | Reuse works locally. To distill new skills, configure an OpenAI-compatible reviewer. [v1 example](examples/opencode-v1.jsonc) |
+| **OpenCode v2** | Reuse works locally. OpenCode runs reviews with the task model or the model selected in plugin options. [v2 example](examples/opencode.jsonc) |
 | **Claude Code / Codex / Gemini CLI / Cursor** | Local adapters with platform hooks and a shared skill library. See [installation](CROSS_PLATFORM.md#installation) and [reviewer configuration](CROSS_PLATFORM.md#configure-the-reviewer). |
 | **Other MCP clients** | Install with `--host generic`, register the generated server entry, and use search/load on demand. See [generic MCP setup](CROSS_PLATFORM.md#connect-a-generic-mcp-client). Generic MCP does not passively capture tasks. |
 
@@ -53,7 +54,7 @@ The other host adapters have process/protocol tests; this does not establish acc
 
 ### Install from source
 
-Configure a working model in OpenCode first. The package is not currently published on the npm registry; install from the public source repository. Replace `PATH_TO_YOUR_PROJECT` with your project's absolute path:
+Build the plugin from source and replace `PATH_TO_YOUR_PROJECT` with the absolute path to the project that will use the skills.
 
 ```sh
 git clone https://github.com/wangchuanbo123/opencode-autoskill.git
@@ -64,7 +65,18 @@ node bin/autoskill.mjs install --project "PATH_TO_YOUR_PROJECT"
 node bin/autoskill.mjs doctor --project "PATH_TO_YOUR_PROJECT"
 ```
 
-Reload OpenCode, then work normally. Keep the cloned plugin directory: the installer registers its absolute path in your project's configuration.
+The installer uses an existing `plugin` (v1) or `plugins` (v2) key to select the format. For a fresh configuration it checks the installed OpenCode CLI, then defaults to v2 if the version is unavailable. To select the format explicitly for a new configuration, use the command for your host.
+
+```sh
+# OpenCode v1
+node bin/autoskill.mjs install --opencode-major 1 --project "PATH_TO_YOUR_PROJECT"
+# OpenCode v2
+node bin/autoskill.mjs install --opencode-major 2 --project "PATH_TO_YOUR_PROJECT"
+```
+
+For v1 automatic distillation, edit the options object in the installed `plugin` entry. Set `reviewer.baseUrl` to your API prefix, `reviewer.model` to the deployed model ID and `reviewer.apiKeyEnv` to the name of the credential variable available to OpenCode. Projects using the shared layout can use the top-level `reviewer` in `.autoskill/config.json`. Plugin options take precedence. [v1 configuration example](examples/opencode-v1.jsonc)
+
+Reload OpenCode and keep the built package directory available. Call `autoskill_status` in the host to inspect review and reuse capabilities.
 
 The remaining examples use PowerShell paths such as `D:\your-project`. Substitute your own paths. To inspect results:
 
@@ -80,7 +92,7 @@ The installer updates `opencode.jsonc` in the project root, or `opencode.json` i
 If you have built a `.tgz`, install it with npm and run its CLI:
 
 ```powershell
-npm install --prefix D:\plugins\autoskill-host D:\downloads\opencode-autoskill-0.4.0.tgz
+npm install --prefix D:\plugins\autoskill-host D:\downloads\opencode-autoskill-0.5.0.tgz
 node D:\plugins\autoskill-host\node_modules\opencode-autoskill\bin\autoskill.mjs install --project D:\your-project
 ```
 
@@ -101,9 +113,9 @@ A new user task starts
 
 Each new task attempts local retrieval without a separate model request for matching. Candidates and loads are associated with the user message ID so a previous task's matches are not applied to a new request. Tasks with no relevant skill proceed normally; retrieval failures and timeouts do not block the main task.
 
-OpenCode reuse failure logs include the `hook` stage, a fixed `reason` category and `elapsedMs`, helping distinguish timeouts, lock contention and file access failures. They omit raw exception text, task text and file paths.
+OpenCode v2 reuse failure logs include the `hook` stage, a fixed `reason` category and `elapsedMs`, helping distinguish timeouts, lock contention and file access failures. They omit raw exception text, task text and file paths.
 
-The host adapter uses `session.hook("prompt")` to prepare retrieval when input arrives and `session.hook("context")` to rebuild reuse context for the current user message before the main model call. Queued input also has its own task association. The plugin preserves user messages and explicit skill attachments and supplies reuse context alongside the main task. Child sessions and tasks outside the current project are excluded from this automatic path.
+On v1, `chat.message` prepares retrieval and `experimental.chat.messages.transform` adds a temporary text part to the current model request. AutoSkill reads its project skill store directly. On v2, `session.hook("prompt")` and `session.hook("context")` prepare and inject task-scoped references, and the host can reload its native skill catalog. Both adapters associate references with the user message and exclude child sessions by default.
 
 ### Bound context and avoid unsuitable skills
 
@@ -174,7 +186,7 @@ OpenCode finishes an execution turn
   → Ask the model to assess substantive complexity and reusable value separately
   → Check completion, structured assessments, quality and evidence references
   → Create/update SKILL.md automatically, or save a draft
-  → Refresh the skill list and record the decision and reasons
+  → Record the decision and make saved skills available to AutoSkill retrieval
 ```
 
 One task can produce a skill. Review eligibility and publication are separate decisions. Version 0.3 removed the shortcut that admitted tasks after “8 calls, or 4 calls with a failure.” Reading many files, repeating commands, retrying after typos or making the same replacement in bulk is not substantive complexity by count alone.
@@ -205,7 +217,7 @@ The default minimum total is `11`. The score controls review cost. Lowering it d
 
 Screening is an explainable, conservative heuristic intended to reduce unhelpful reviews; it cannot establish semantic complexity. The model must provide separate structured assessments of complexity and reusable value with checkable evidence. Publication checks those assessments, references, verification and relationships to existing skills. Both rules and models can misjudge; generated skills are not guaranteed to be correct or useful.
 
-A completion event only triggers inspection. The model must still assess task completion and cite checkable verification within the task. The plugin checks structure, references and candidate quality; it does not rerun the generated verification steps. Actual distillation quality and reuse effectiveness require ongoing observation.
+On v1, an idle event triggers a transcript check. AutoSkill matches assistant steps to their parent user message and checks the final assistant's completion time, finish reason and error state. On v2, it reads the host's recorded execution outcome. On both hosts, publication still requires a reviewer decision with supporting tool evidence.
 
 Background work uses a persistent SQLite queue. Short transactions claim jobs; model calls run outside database transactions. Retryable failures use backoff, and interrupted work resumes after restart. Sessions are processed in sequence, while concurrent processes coordinate through the database. Writes use version checks and atomic replacement so interrupted publication can be reconciled.
 
@@ -223,7 +235,7 @@ node bin/autoskill.mjs recover --project D:\your-project
 
 `status` shows configuration and installation state. `--runtime` adds queue counts, task summaries, recent decisions, reason codes, counters and observed host capabilities. A task's `preScreen` includes the screening strategy version, score, dimensions and rejection reasons. Projects never run show `not-started`. Output does not include queued conversation-evidence bodies.
 
-`doctor` checks configuration, unknown or invalid options, missing local plugin references, module import in a subprocess and the CLI version. It also reports whether the plugin is enabled globally. Set `OPENCODE_BIN` to choose the CLI. Only **2.2.7** is marked tested; other versions require validation. Successful module import and actual host activation are shown separately; capability reporting is based on runtime observations.
+`doctor` checks the configuration, local package references, module entry points and CLI version. Set `OPENCODE_BIN` to choose the executable. After starting a session, `autoskill_status` reports which capabilities the active adapter can use.
 
 `recover` reclaims expired execution leases instead of simply deleting lock files. Running jobs with valid leases remain active. Old v0.1 state is migrated; locks belonging to confirmed dead legacy processes are retained as diagnostic records. Corrupt or indeterminate legacy locks require inspection to avoid confusing them with a live instance.
 
@@ -324,7 +336,7 @@ node bin/autoskill.mjs clean --older-than 30 --project D:\your-project
 
 ## Configuration
 
-Edit this plugin's `options` entry in `plugins`. See the complete [example configuration](examples/opencode.jsonc). Unknown fields and invalid values produce explicit errors instead of silently ignoring typos.
+On v1, edit the options object in the `[package, options]` tuple under `plugin`. On v2, edit the `options` object of the package entry under `plugins`. [v1 example](examples/opencode-v1.jsonc) · [v2 example](examples/opencode.jsonc)
 
 | Option | Default | Purpose |
 |---|---|---|
@@ -347,7 +359,8 @@ Edit this plugin's `options` entry in `plugins`. See the complete [example confi
 | `minConfidence` / `maxSkillChars` | `0.85` / `16000` | Minimum confidence / maximum generated skill length |
 | `relevantSkillLimit` / `maxManagedSkills` | `8` / `100` | Related skills in the prompt / automatic management capacity |
 | `language` | `"zh-CN"` | Language of generated content |
-| `model` | Task model | Optional `{ "providerID": "...", "id": "..." }` override |
+| `model` (v2) | Task model | Optional `{ "providerID": "...", "id": "..." }` override |
+| `reviewer` (v1) | Unconfigured | OpenAI-compatible reviewer for automatic and manual distillation. If `providerAllowlist` is enabled, include `autoskill-reviewer`. |
 | `providerAllowlist` | `[]` | When nonempty, allow only the listed providers |
 | `excludeTools` / `excludeSessions` | `[]` / `[]` | Exclude specified tools and sessions |
 | `excludeFiles` | Common sensitive paths | File-path globs; a custom array replaces the configured list, while built-in sensitive-file checks always apply |
@@ -355,7 +368,7 @@ Edit this plugin's `options` entry in `plugins`. See the complete [example confi
 | `storeEvidence` | `"redacted"` | Retain redacted evidence excerpts in provenance, or use `"none"` |
 | `globalStateDirectory` | User-private state directory | Optional storage directory for cross-project budgets |
 
-Daily budgets reset by UTC date. Input is estimated from content actually included in the prompt and reserved before each call. Failed attempts consume their reservation too. The current host generation API returns text without reliable actual usage, an output-token limit or enforced JSON schema. These settings therefore limit call counts and estimated input, not exact spend or total tokens. `doctor` reports observed capabilities.
+Daily budgets reset by UTC date. Input is estimated from content actually included in the prompt and reserved before each call. Failed attempts consume their reservation too. The v2 host generation API returns text without reliable actual usage, an output-token limit or enforced JSON schema. These settings therefore limit call counts and estimated input, not exact spend or total tokens. `doctor` reports observed capabilities.
 
 To update a skill, the model must see its complete old body. If that body does not fit the current budget, the update is skipped to avoid losing existing steps. Deduplication combines retrieval of related skills, model judgment and ID/title/description checks.
 
@@ -387,26 +400,31 @@ For installation, migration, sync and cleanup administration, `--dry-run` previe
 npm test
 npm run check
 npm run evaluate
+$env:OPENCODE_V1_BIN = 'D:\tools\opencode-v1\opencode.exe'
+npm run smoke:v1
+$env:OPENCODE_BIN = 'D:\tools\opencode-v2\opencode.exe'
 npm run smoke
 npm run smoke:reuse
 npm pack
-npm run package-check -- .\opencode-autoskill-0.4.0.tgz
+npm run package-check -- .\opencode-autoskill-0.5.0.tgz
 ```
 
-`npm test` covers configuration, candidate validation, task splitting, queue recovery, skill protection and CLI lifecycle. `smoke` starts an isolated real OpenCode service and a mock model listening only on localhost. It checks plugin loading, direct-tool and Code Mode evidence, background distillation, saving and refresh. It also terminates the CLI while a model response is pending, restarts the same project and checks persistent queue recovery, the second attempt and publication state. It uses temporary projects and an isolated HOME. Set `OPENCODE_BIN` to choose the CLI path.
+`npm run smoke:v1` starts the specified v1 CLI against local mock models and a temporary project. It checks publication after a session becomes idle, delivery of the published skill body to a subsequent task, and the output of the host's `autoskill_status` tool.
+
+`npm test` covers configuration, candidate validation, task splitting, queue recovery, skill protection and CLI lifecycle. `smoke` starts an isolated real OpenCode v2 service and a mock model listening only on localhost. It checks plugin loading, direct-tool and Code Mode evidence, background distillation, saving and refresh. It also terminates the CLI while a model response is pending, restarts the same project and checks persistent queue recovery, the second attempt and publication state. It uses temporary projects and an isolated HOME. Set `OPENCODE_BIN` to choose the CLI path.
 
 `npm run smoke` does not rebuild implicitly: run `npm run build` after source changes. The mock model and client use Node's built-in APIs. A packaged installation can run `node scripts/smoke.mjs` without development dependencies.
 
-`npm run smoke:reuse` uses real OpenCode and a local mock model to check reuse in later tasks: highly relevant bodies enter the main model context automatically; unknown prerequisites are verified before `autoskill_load`, application and verification; model reports remain distinct from user feedback; unrelated later tasks in the same session do not inherit earlier context. It also checks that the native managed-skill list can shrink while external user skills remain. The script is `scripts/reuse-smoke.mjs` and makes no extra reviewer-model call. Passing mock-model checks establishes the integration path only.
+`npm run smoke:reuse` uses real OpenCode v2 and a local mock model to check reuse in later tasks: highly relevant bodies enter the main model context automatically; unknown prerequisites are verified before `autoskill_load`, application and verification; model reports remain distinct from user feedback; unrelated later tasks in the same session do not inherit earlier context. It also checks that the native managed-skill list can shrink while external user skills remain. The script is `scripts/reuse-smoke.mjs` and makes no extra reviewer-model call. Passing mock-model checks establishes the integration path only.
 
 `package-check` installs the specified archive with fresh production dependencies, loads modules, exercises CLI installation/enable/disable/uninstall, runs offline evaluation and both real-host distillation and reuse smoke checks. Projects and configurations are isolated in temporary directories.
 
 By default, `evaluate` runs candidate-validation examples, independently labeled complexity-screening replay and skill-retrieval routing replay without model calls. It reports these three groups separately. `reuse` reports candidate recall, incorrect/missed automatic loads, individual conditions and exclusion reasons. Retrieval metrics do not measure actual reuse success. You can replay real reviewer output or explicitly connect a reviewer endpoint; these options replace distillation decisions only, while reuse retrieval remains a local replay. See [evaluation formats and scope](evaluation/README.md).
 
-A real CLI plus mock models validates integration. Real-model distillation quality still needs evaluation on actual tasks. The adapter uses SDK 2.2.7 types during development and does not load the SDK at runtime. Revalidate before upgrading the host. Dependency-audit results are those returned by the current `npm audit`.
+Both host SDKs are development type dependencies. The v1 adapter uses Zod 4.1.8 at runtime for native tool parameters. The v2 adapter uses the SDK 2.2.7 contract. Mock-model runs exercise integration. Measuring the quality of generated skills requires real tasks and model outputs.
 
 Automatic loading depends on matching, known prerequisites, versions and budgets. Actual adoption and execution still depend on model judgment for the current task. The plugin does not guarantee that every complex task creates a file, and a loaded skill is not counted as a successful reuse.
 
-Each model request is associated with a task revision through the user message ID and the hash of its original first text part. Attachment text appended by OpenCode is excluded from that hash. If another plugin rewrites the original first text part and exact association fails, additional reuse is skipped for that call while the main task proceeds. The load ledger means the plugin returned a body; it does not prove the provider received the request or the model used it.
+Each v2 model request is associated with a task revision through the user message ID and the hash of its original first text part. Attachment text appended by OpenCode is excluded from that hash. If another plugin rewrites the original first text part and exact association fails, additional reuse is skipped for that call while the main task proceeds. The load ledger means the plugin returned a body; it does not prove the provider received the request or the model used it.
 
-This project is original code. Interface references: [OpenCode server plugin API](https://opencode.ai/docs/build/plugins/server/), [plugin loading](https://opencode.ai/docs/build/plugins/), and [Skills](https://opencode.ai/docs/skills/).
+The adapters follow the published OpenCode interfaces. [v1 server hooks](https://github.com/anomalyco/opencode/blob/v1.18.29/packages/plugin/src/index.ts) · [v2 server plugin API](https://opencode.ai/docs/build/plugins/server/) · [Skills](https://opencode.ai/docs/skills/)

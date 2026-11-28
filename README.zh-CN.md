@@ -6,8 +6,8 @@
 
 [English](README.md) · **简体中文**
 
-![Version](https://img.shields.io/badge/version-0.4.0-2563eb)
-![OpenCode](https://img.shields.io/badge/OpenCode-%3E%3D2.2.7%20%3C2.3.0-2563eb)
+![Version](https://img.shields.io/badge/version-0.5.0-2563eb)
+![OpenCode](https://img.shields.io/badge/OpenCode-v1%20%7C%20v2-2563eb)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.18-43853d)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
 
@@ -16,7 +16,7 @@
 </div>
 
 > **社区维护的非官方插件。** 本项目并非由 OpenCode 团队开发，与该团队无隶属或背书关系。
-> 已在 **Windows + OpenCode 2.2.7 + 本机模拟模型** 上验证集成链路；其他版本、客户端与真实模型效果的验证范围见下文。
+> AutoSkill 0.5.0 提供 OpenCode v1 和 v2 两个原生适配器。
 
 ## 导航
 
@@ -39,7 +39,7 @@
 
 在你照常使用 OpenCode 时，自动复盘复杂任务，把有验证证据、可以再次使用的方法保存为项目 Skill；后续任务开始时检索相关经验，在适用条件明确时自动加载。插件覆盖“沉淀 → 匹配 → 加载 → 使用 → 反馈”的链路。
 
-v0.4 支持范围为 **OpenCode ≥2.2.7 且 <2.3.0**，已测试版本为 **2.2.7**，需要 **Node.js ≥22.18**；范围内其他版本仍需验证。默认自动运行，无需每次确认或输入 `/learn`。复用通过插件接口接入，不要求修改 OpenCode 源码。
+**已在 Windows 上用本地模拟模型验证 OpenCode 1.18.29、1.19.6、2.2.7、2.3.2 和 2.4.2 的自动提炼与技能复用。** v2 适配器也接受 `>=2.2.7 <2.5.0` 范围内的其他稳定版本，并在启动时检查必需的宿主接口。AutoSkill 的安装与管理命令需要 Node.js `>=22.18`。
 
 **生成语言：**技能默认使用简体中文（`zh-CN`）。如需生成英文技能，在插件 `options` 中设置 `"language": "en"`，见[配置](#配置)。切换 README 语言不会改变运行配置。
 
@@ -49,13 +49,14 @@ v0.4 支持范围为 **OpenCode ≥2.2.7 且 <2.3.0**，已测试版本为 **2.2
 
 | 平台 | 安装与诊断 |
 |---|---|
-| OpenCode | 按下方快速开始安装，使用宿主已配置的模型 |
+| OpenCode v1 | 默认可在本地复用已有技能。要从任务中提炼新技能，请配置兼容 OpenAI 接口的复盘模型。[v1 配置示例](examples/opencode-v1.jsonc) |
+| OpenCode v2 | 默认可在本地复用已有技能。复盘沿用宿主任务模型，也可在插件选项中指定模型。[v2 配置示例](examples/opencode.jsonc) |
 | Claude Code / Codex / Gemini CLI / Cursor | [跨平台安装](CROSS_PLATFORM.md#installation)，自动提炼还需[配置复盘模型](CROSS_PLATFORM.md#configure-the-reviewer) |
 | 其他支持 MCP 的智能体 | 安装 `--host generic`，将生成的服务条目注册到客户端，使用 search/load 按需复用，见[接入步骤](CROSS_PLATFORM.md#connect-a-generic-mcp-client) |
 
 其他平台适配器已通过进程/协议测试，不代表已在每个真实客户端中验收。通用 MCP 不会被动采集任务；共享技能库、迁移、原生导出和平台差异见[跨平台手册](CROSS_PLATFORM.md)。
 
-OpenCode 中应已配置可用的模型。当前尚未发布到 npm 注册表，请从公开源码安装；将下方示例中的项目路径替换为你的实际项目绝对路径：
+从源码构建插件，并将命令中的项目路径替换为需要使用技能的项目绝对路径。
 
 ```powershell
 git clone https://github.com/wangchuanbo123/opencode-autoskill.git
@@ -66,7 +67,18 @@ node bin/autoskill.mjs install --project D:\your-project
 node bin/autoskill.mjs doctor --project D:\your-project
 ```
 
-重新加载 OpenCode，然后正常执行任务。需要查看结果时：
+安装器优先识别已有的 `plugin`（v1）或 `plugins`（v2）配置。新配置使用本机 OpenCode CLI 的主版本，无法检测版本时默认写入 v2 格式。新建配置时也可按实际宿主显式选择版本。
+
+```powershell
+# OpenCode v1
+node bin/autoskill.mjs install --opencode-major 1 --project D:\your-project
+# OpenCode v2
+node bin/autoskill.mjs install --opencode-major 2 --project D:\your-project
+```
+
+v1 用户如需自动提炼，请编辑 `plugin` 安装项中的选项，填写 `reviewer.baseUrl`、`reviewer.model` 和 `reviewer.apiKeyEnv`。三项分别对应 API 前缀、已部署的模型 ID，以及 OpenCode 进程可读取的密钥环境变量名称。使用共享布局的项目也可直接使用 `.autoskill/config.json` 顶层的 `reviewer`，插件选项优先。[v1 配置示例](examples/opencode-v1.jsonc)
+
+重新加载 OpenCode，在宿主中调用 `autoskill_status` 可查看复盘和复用能力。以下命令可查看项目状态和已保存的技能。
 
 ```powershell
 node bin/autoskill.mjs status --runtime --project D:\your-project
@@ -78,7 +90,7 @@ node bin/autoskill.mjs skills list --project D:\your-project
 插件路径写为当前安装包的绝对目录，该目录需要保留。通过 npm 安装打包产物后，也可用 `opencode-autoskill` 代替 `node bin/autoskill.mjs`：
 
 ```powershell
-npm install --prefix D:\plugins\autoskill-host D:\downloads\opencode-autoskill-0.4.0.tgz
+npm install --prefix D:\plugins\autoskill-host D:\downloads\opencode-autoskill-0.5.0.tgz
 node D:\plugins\autoskill-host\node_modules\opencode-autoskill\bin\autoskill.mjs install --project D:\your-project
 ```
 
@@ -99,9 +111,9 @@ node D:\plugins\autoskill-host\node_modules\opencode-autoskill\bin\autoskill.mjs
 
 每个新任务都会尝试本地检索，不另开一次模型请求进行匹配。按用户消息 ID 关联候选和本次加载，防止把上一个任务的匹配结果套用到新的请求。任务没有相关技能时照常执行；检索失败或超时不会阻止主任务。
 
-OpenCode 复用失败日志提供 `hook` 阶段、固定 `reason` 类别和 `elapsedMs` 耗时，帮助区分超时、锁竞争和文件访问问题；日志不包含异常原文、任务文字或文件路径。
+OpenCode v2 复用失败日志提供 `hook` 阶段、固定 `reason` 类别和 `elapsedMs` 耗时，帮助区分超时、锁竞争和文件访问问题；日志不包含异常原文、任务文字或文件路径。
 
-宿主接入使用 `session.hook("prompt")` 在用户输入接收时准备检索，使用 `session.hook("context")` 在主模型调用前为当前用户消息重建复用上下文；排队的新输入也有独立任务关联。插件不改写用户消息或显式技能附件，复用上下文随主任务提供；子会话和不在当前项目范围内的任务不进入这条自动链路。
+v1 通过 `chat.message` 为新任务检索技能，通过 `experimental.chat.messages.transform` 在当前模型请求中追加临时文本。AutoSkill 直接读取项目技能库。v2 分别通过 `session.hook("prompt")` 和 `session.hook("context")` 准备和注入引用，并可调用宿主 API 刷新原生技能目录。两个适配器都按用户消息关联技能，默认排除子会话。
 
 ### 如何控制技能过多和选错？
 
@@ -172,7 +184,7 @@ OpenCode 完成一轮执行
   → 模型分别评估实质复杂性与方法的沉淀价值
   → 检查完成状态、结构化评估、质量和证据引用
   → 自动新建/更新 SKILL.md，或保存为候选
-  → 刷新技能列表，记录决定和原因
+  → 记录决定，保存的技能进入 AutoSkill 项目检索库
 ```
 
 单个任务即可生成 Skill，是否送审与是否发布分别判断。v0.3 移除了“8 次调用，或 4 次且失败过就入选”的通道。读取很多文件、重复相同命令、拼写错误后重试，以及批量执行相同替换，都不能仅凭次数被认定为复杂任务。
@@ -203,7 +215,7 @@ OpenCode 完成一轮执行
 
 初筛属于可解释的保守规则，目的是减少无效复盘，不能证明真实语义复杂性。模型必须分别提供复杂性与沉淀价值的结构化说明及可核对证据；发布前检查这些说明、引用、验证和已有技能关系。规则分数和模型评估都可能误判，不能据此宣称生成技能必然正确或有用。
 
-完成事件仅触发检查。模型仍需判断任务是否完成，并引用任务内可核对的验证证据。插件检查格式、引用和候选质量，不会重新执行生成内容中的验证步骤。实际提炼质量与复用效果需要持续观察。
+v1 的空闲事件触发会话检查。AutoSkill 将助手步骤关联到对应的用户消息，并检查最后一步的完成时间、结束原因和错误状态。v2 直接读取宿主记录的执行结果。两种宿主下，发布技能都需要复盘模型给出有工具证据支持的判断。
 
 后台任务使用 SQLite 持久队列，短事务领取任务，在数据库事务外调用模型。可重试失败会按退避时间重试；重启后恢复中断任务。多个会话依次处理，并发进程通过数据库协调。写入采用版本检查与原子替换，发布中断后可核对状态。
 
@@ -221,7 +233,7 @@ node bin/autoskill.mjs recover --project D:\your-project
 
 `status` 查看配置安装状态；`--runtime` 增加队列计数、任务摘要、最近决定、原因代码、计数指标及已观测的宿主能力。任务摘要中的 `preScreen` 显示初筛策略版本、分数、维度与拒绝原因，便于核对为何送审或跳过。未运行过的项目显示 `not-started`。输出不包含队列中的会话证据正文。
 
-`doctor` 检查配置、未知或非法选项、丢失的本地插件引用、模块子进程导入和 CLI 版本，并提示全局作用域是否也启用了插件。`OPENCODE_BIN` 可指定 CLI。仅 **2.2.7** 被标为已测试；其他版本需要重新验证。模块成功导入与实际宿主激活分别展示，宿主能力以运行记录为准。
+`doctor` 检查配置、本地插件引用、模块入口和 CLI 版本。可用 `OPENCODE_BIN` 指定可执行文件。启动会话后，宿主工具 `autoskill_status` 会报告当前适配器可用的复盘与复用能力。
 
 `recover` 恢复失效执行租约，不通过直接删除锁文件实现。正在执行且租约有效的任务保持运行。v0.1 的旧状态会迁移；明确已死亡的旧进程锁会留作诊断记录。损坏或无法判定的旧锁需要检查状态文件，避免误认另一个仍在运行的实例。
 
@@ -320,7 +332,7 @@ node bin/autoskill.mjs clean --older-than 30 --project D:\your-project
 
 ## 配置
 
-编辑 `plugins` 中本插件的 `options`，完整例子见 [examples/opencode.jsonc](examples/opencode.jsonc)。未知字段和非法值会明确报错，避免拼错后静默失效。
+v1 使用 `plugin` 数组，在 `[插件路径, 选项]` 的第二项编辑配置。v2 使用 `plugins` 数组，在插件条目的 `options` 对象中编辑配置。[v1 示例](examples/opencode-v1.jsonc) · [v2 示例](examples/opencode.jsonc)
 
 | 选项 | 默认值 | 作用 |
 |---|---|---|
@@ -343,7 +355,8 @@ node bin/autoskill.mjs clean --older-than 30 --project D:\your-project
 | `minConfidence` / `maxSkillChars` | `0.85` / `16000` | 最低置信度/生成技能字符上限 |
 | `relevantSkillLimit` / `maxManagedSkills` | `8` / `100` | 提示内相关技能数/自动管理容量 |
 | `language` | `"zh-CN"` | 生成内容语言 |
-| `model` | 沿用任务模型 | 可选 `{ "providerID": "...", "id": "..." }` |
+| `model`（v2） | 沿用任务模型 | 可通过 `{ "providerID": "...", "id": "..." }` 指定复盘模型 |
+| `reviewer`（v1） | 未配置 | 自动和手动提炼使用的 OpenAI 兼容模型服务。启用 `providerAllowlist` 时需列入 `autoskill-reviewer`。 |
 | `providerAllowlist` | `[]` | 非空时，仅允许列出的 provider |
 | `excludeTools` / `excludeSessions` | `[]` / `[]` | 排除指定工具和会话 |
 | `excludeFiles` | 常见敏感路径 | 文件路径 glob；自定义数组替换配置列表，内置敏感文件规则始终生效 |
@@ -351,7 +364,7 @@ node bin/autoskill.mjs clean --older-than 30 --project D:\your-project
 | `storeEvidence` | `"redacted"` | 来源保留脱敏摘录，或设 `"none"` |
 | `globalStateDirectory` | 用户私有状态目录 | 可选：跨项目预算存储目录 |
 
-每日预算按 UTC 日期重置。预算按实际送入提示的内容估算，并在调用前预留；失败尝试也消耗预留预算。当前宿主生成接口返回文本，未提供可靠的实际 usage、输出 token 上限或强制 JSON schema 能力。因此这些限制是调用次数和估算输入预算，不是精确金额或总 token 的硬上限。`doctor` 显示实际观测到的能力。
+每日预算按 UTC 日期重置。预算按实际送入提示的内容估算，并在调用前预留；失败尝试也消耗预留预算。v2 宿主生成接口返回文本，未提供可靠的实际 usage、输出 token 上限或强制 JSON schema 能力。因此这些限制是调用次数和估算输入预算，不是精确金额或总 token 的硬上限。`doctor` 显示实际观测到的能力。
 
 更新已有 Skill 时，模型需要看到完整旧正文；旧正文放不进本次预算时跳过更新，避免丢失原有步骤。去重结合相关技能检索、模型判断和 ID/标题/描述检查。
 
@@ -383,26 +396,31 @@ node bin/autoskill.mjs install --project D:\your-project --replace D:/old/openco
 npm test
 npm run check
 npm run evaluate
+$env:OPENCODE_V1_BIN = 'D:\tools\opencode-v1\opencode.exe'
+npm run smoke:v1
+$env:OPENCODE_BIN = 'D:\tools\opencode-v2\opencode.exe'
 npm run smoke
 npm run smoke:reuse
 npm pack
-npm run package-check -- .\opencode-autoskill-0.4.0.tgz
+npm run package-check -- .\opencode-autoskill-0.5.0.tgz
 ```
 
-`npm test` 覆盖配置、候选校验、任务切分、队列恢复、技能保护与 CLI 生命周期。`smoke` 启动隔离的真实 OpenCode 服务和仅监听本机的模拟模型，验证插件加载、直接工具与 Code Mode 证据、后台提炼、保存与刷新。它还在模型响应挂起时终止 CLI，再启动同一项目，核对持久队列恢复、第二次尝试和发布提交状态。它使用临时项目和独立 HOME；`OPENCODE_BIN` 可指定 CLI 路径。
+`npm run smoke:v1` 在临时项目中启动指定的 v1 CLI，连接本地模拟模型，检查会话空闲后能否发布技能、下一项任务能否收到已发布技能的正文，以及宿主中的 `autoskill_status` 能否返回运行状态。
+
+`npm test` 覆盖配置、候选校验、任务切分、队列恢复、技能保护与 CLI 生命周期。`smoke` 启动隔离的真实 OpenCode v2 服务和仅监听本机的模拟模型，验证插件加载、直接工具与 Code Mode 证据、后台提炼、保存与刷新。它还在模型响应挂起时终止 CLI，再启动同一项目，核对持久队列恢复、第二次尝试和发布提交状态。它使用临时项目和独立 HOME；`OPENCODE_BIN` 可指定 CLI 路径。
 
 `npm run smoke` 不隐式重新编译，源码修改后先运行 `npm run build`。模拟模型和客户端使用 Node 内置能力，打包安装后也能直接运行 `node scripts/smoke.mjs`，无需安装开发依赖。
 
-`npm run smoke:reuse` 通过真实 OpenCode 与本机模拟模型验证后续任务复用：高相关正文自动进入主模型上下文；未知前提先核实，再通过 `autoskill_load` 加载、应用并核验；模型使用报告与用户反馈区分；同一会话中的无关新任务不继承旧上下文。还检查原生受管技能清单收缩、外部用户技能保留。脚本为 `scripts/reuse-smoke.mjs`，不会调用额外 reviewer 模型；模拟模型通过只能说明集成链路可运行。
+`npm run smoke:reuse` 通过真实 OpenCode v2 与本机模拟模型验证后续任务复用：高相关正文自动进入主模型上下文；未知前提先核实，再通过 `autoskill_load` 加载、应用并核验；模型使用报告与用户反馈区分；同一会话中的无关新任务不继承旧上下文。还检查原生受管技能清单收缩、外部用户技能保留。脚本为 `scripts/reuse-smoke.mjs`，不会调用额外 reviewer 模型；模拟模型通过只能说明集成链路可运行。
 
 `package-check` 对指定 tgz 做全新生产依赖安装、模块加载、CLI 安装/启停/卸载、离线评测及提炼/复用两类真实宿主 smoke，所有项目与配置均隔离在临时目录。
 
 `evaluate` 默认运行候选校验样例、独立标注的复杂度初筛回放及技能检索路由回放，不调用模型。三类指标分别报告；`reuse` 包含候选召回、错误/漏掉的自动加载、每项条件和排除原因。这些检索指标不代表实际复用成功率。还可回放真实 reviewer 输出或显式连接 reviewer endpoint；这两种方式只替换提炼决策，复用检索仍为本地回放。输入格式与指标范围见 [评测说明](evaluation/README.md)。
 
-真实 CLI 与模拟模型验证集成链路，真实模型的提炼质量仍需用实际任务评测。适配层使用 SDK 2.2.7 的类型开发，运行时无需加载 SDK；宿主升级前需要重新验证。依赖审计结果以当前 `npm audit` 为准。
+两个宿主 SDK 都仅作为开发时的类型依赖。v1 运行时使用 Zod 4.1.8 定义工具参数，v2 适配器对接 SDK 2.2.7。模拟模型用于验证集成链路，生成的技能是否有用仍需用真实任务和模型评估。
 
 自动加载由匹配、已知前提、版本及预算决定；实际采用和执行仍依赖模型对当前任务的判断。插件不会保证每个复杂任务都生成文件，也不会把“已加载”计为“实际复用成功”。
 
-每个模型请求按用户消息 ID 与原始首段文本 hash 关联任务修订；OpenCode 追加的附件文本不参与该 hash。其他插件若改写原始首段文本导致无法精确关联，本次附加复用跳过，主任务继续。加载账本表示插件返回过正文，不保证提供商接收请求或模型实际采用。
+v2 的每个模型请求按用户消息 ID 与原始首段文本 hash 关联任务修订；OpenCode 追加的附件文本不参与该 hash。其他插件若改写原始首段文本导致无法精确关联，本次附加复用跳过，主任务继续。加载账本表示插件返回过正文，不保证提供商接收请求或模型实际采用。
 
-实现为原创代码。接口依据：[OpenCode 服务端插件 API](https://opencode.ai/docs/build/plugins/server/)、[插件加载](https://opencode.ai/docs/build/plugins/)、[Skills](https://opencode.ai/docs/skills/)。
+适配器依据 OpenCode 公开接口实现。[v1 服务端插件钩子](https://github.com/anomalyco/opencode/blob/v1.18.29/packages/plugin/src/index.ts) · [v2 服务端插件 API](https://opencode.ai/docs/build/plugins/server/) · [Skills](https://opencode.ai/docs/skills/)
