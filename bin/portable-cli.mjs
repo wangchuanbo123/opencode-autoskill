@@ -61,6 +61,14 @@ function humanOutput(value, command, fallbackHost) {
   }
   if (value.result) return humanOutput(value.result, command, value.host);
   if (command === "doctor") {
+    if (value.host === "opencode") {
+      const policy = value.versionPolicy;
+      const range = policy?.inRange === true ? "在兼容范围内" : policy?.inRange === false ? "超出兼容范围" : "版本待确认";
+      lines.push(`原生配置${value.configurationReady ? "有效" : "需要检查"}，插件${value.enabled ? "已启用" : "已停用或未安装"}。`);
+      lines.push(`OpenCode ${value.version ?? "版本未知"}，${range}（${policy?.range ?? "未知"}）。${policy?.tested ? "此版本已通过实机测试。" : "此版本尚无实机测试记录。"}`);
+      lines.push(value.hostActivation === "observed" ? "已观测到原生宿主的能力记录。" : "等待原生宿主报告接口。", value.nextAction);
+      return lines.join("\n");
+    }
     const configuration = value.configuration?.state === "drifted" ? "内容漂移，需要检查人工改动" : value.configuration?.state === "inactive" ? "受管配置已停用或卸载" : value.installed ? "受管配置完整" : value.installationRecorded ? "存在安装记录，实际配置缺失" : "未发现安装配置";
     lines.push(`配置：${configuration}；启用：${value.enabled ? "是" : "否"}。`);
     lines.push(`宿主事件：${value.observed ? "已观测" : "尚未观测"}；客户端验收：${value.verified ? "已验证" : "未验证"}。`);
@@ -138,7 +146,12 @@ export async function runPortableCli(args, io = { out: value => process.stdout.w
     output(options.all ? results : results[0]); return 0;
   }
   if (command === "sync") { const results = []; for (const host of hosts) results.push(await syncNativeSkills({ root, host, dryRun, prune: options.prune === true })); output(options.all ? results : results[0]); return 0; }
-  if (command === "doctor") { const results = []; for (const host of hosts) results.push(await doctorHost({ root, host, binary: options.binary ?? options.opencode, opencodeMajor: major })); output(options.all ? results : results[0]); return 0; }
+  if (command === "doctor") {
+    const results = [];
+    for (const host of hosts) results.push(await doctorHost({ root, host, binary: options.binary ?? options.opencode, opencodeMajor: major }));
+    output(options.all ? results : results[0]);
+    return options.all ? 0 : (results[0].exitCode ?? 0);
+  }
   if (["hook", "serve", "worker", "review", "status"].includes(command)) {
     if (hosts[0] === "opencode") {
       if (command !== "status") throw new Error(`OpenCode ${command} uses the native plugin. Run autoskill_review inside the host, or select a portable host.`);

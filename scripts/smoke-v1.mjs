@@ -32,6 +32,10 @@ Object.assign(env, {
   OPENCODE_DISABLE_DEFAULT_PLUGINS: "true",
   OPENCODE_DISABLE_MODELS_FETCH: "true",
   OPENCODE_DISABLE_AUTOUPDATE: "true",
+  // v1 also attempts an optional npm installation during project bootstrap.
+  // Both smoke plugins are local and the fixture provider is bundled with the host.
+  npm_config_offline: "true",
+  npm_config_cache: path.join(home, "npm-cache"),
   OPENCODE_SERVER_PASSWORD: "local-smoke-only",
   AUTOSKILL_STATE_HOME: path.join(home, "autoskill-state"),
 });

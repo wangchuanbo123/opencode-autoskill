@@ -20,6 +20,14 @@ async function walk(root: string, directory: string): Promise<string[]> {
   }
   return files.sort();
 }
+function isSkillIndex(file: string, runtimeDirectory: string): boolean {
+  return path.dirname(file) === runtimeDirectory && /^skill-index\.sqlite(?:-(?:wal|shm|journal))?$/.test(path.basename(file));
+}
+async function legacySources(root: string): Promise<string[]> {
+  const state = path.join(".opencode", "autoskill");
+  const files = [...await walk(root, path.join(root, ".opencode", "skills")), ...await walk(root, path.join(root, state))];
+  return files.filter(file => !isSkillIndex(file, state) && !/\.sqlite-(?:wal|shm|journal)$/.test(file)).sort();
+}
 function safeRelative(value: string): void { if (path.isAbsolute(value) || value.split(/[\\/]/).includes("..")) throw new Error("Migration manifest path escapes project."); }
 function live(pid: unknown): boolean {
   if (!Number.isInteger(pid) || (pid as number) <= 0) return false;
@@ -42,8 +50,7 @@ export async function migrateProject(input: MigrationOptions): Promise<Record<st
   const root = path.resolve(input.root), base = path.join(root, ".autoskill"), config = path.join(base, "config.json"), manifestFile = path.join(base, "migration.json");
   if (input.rollback) return rollbackMigration(input);
   if (await readSafeFile(config) !== undefined) throw new Error("Portable configuration already exists; migration would replace the authoritative store.");
-  const files = [...await walk(root, path.join(root, ".opencode", "skills")), ...await walk(root, path.join(root, ".opencode", "autoskill"))];
-  const sources = files.filter(file => !/\.(?:sqlite)-(?:wal|shm|journal)$/.test(file));
+  const sources = await legacySources(root);
   const plan = await Promise.all(sources.map(async source => {
     const skillFile = source.startsWith(path.join(".opencode", "skills") + path.sep);
     let target = skillFile ? path.join(".autoskill", "skills", path.relative(path.join(".opencode", "skills"), source)) : path.join(".autoskill", "runtime", path.relative(path.join(".opencode", "autoskill"), source));
@@ -99,8 +106,8 @@ export async function migrateProject(input: MigrationOptions): Promise<Record<st
     // Validate every staged byte before publishing directories and the layout marker.
     for (const file of record.files) if (sha256(await fs.readFile(path.join(staging, path.relative(".autoskill", file.target)))) !== file.sha256) throw new Error("Staged migration hash mismatch.");
     for (const file of record.files) if (file.kind === "file" && sha256(await fs.readFile(path.join(root, file.source))) !== file.sha256) throw new Error("Legacy data changed during migration; stop every host before retrying.");
-    const finalSources = [...await walk(root, path.join(root, ".opencode", "skills")), ...await walk(root, path.join(root, ".opencode", "autoskill"))].filter(file => !/\.(?:sqlite)-(?:wal|shm|journal)$/.test(file)).sort();
-    if (JSON.stringify(finalSources) !== JSON.stringify([...sources].sort())) throw new Error("Legacy files changed during migration; stop every host before retrying.");
+    const finalSources = await legacySources(root);
+    if (JSON.stringify(finalSources) !== JSON.stringify(sources)) throw new Error("Legacy files changed during migration; stop every host before retrying.");
     for (const name of ["runtime", "skills"]) {
       const source = path.join(staging, name), target = path.join(base, name);
       if (await exists(target)) throw new Error(`Migration destination exists: ${target}`);
@@ -139,7 +146,8 @@ export async function rollbackMigration(input: MigrationOptions): Promise<Record
   if (record.schemaVersion !== 1 || !Array.isArray(record.files)) throw new Error("Invalid migration manifest.");
   if (sha256(await readSafeFile(config) ?? "") !== record.configHash) throw new Error("Portable configuration changed after migration; automatic rollback refused.");
   const expected = new Set(record.files.map(file => path.normalize(file.target)));
-  const actual = [...await walk(root, path.join(base, "runtime")), ...await walk(root, path.join(base, "skills"))];
+  const actual = [...await walk(root, path.join(base, "runtime")), ...await walk(root, path.join(base, "skills"))]
+    .filter(file => expected.has(file) || !isSkillIndex(file, path.join(".autoskill", "runtime")));
   if (actual.some(file => !expected.has(path.normalize(file))) || actual.length !== expected.size) throw new Error("Portable runtime gained files after migration; automatic rollback refused.");
   for (const file of record.files) {
     safeRelative(file.source); safeRelative(file.target);

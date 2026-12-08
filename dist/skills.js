@@ -7,9 +7,24 @@ import { redact, redactValue } from "./safety.js";
 import { PLUGIN_VERSION } from "./version.js";
 import { resolveStorageLayout } from "./storage-layout.js";
 import { normalizeCompatibility, constrainNativeSkill } from "./compatibility.js";
+import { readTeamTrust, teamRecordMatches, teamSkillRevision } from "./team-skills.js";
 const MAX_CONTENT_CHARS = 64_000;
 const MAX_FILE_BYTES = 256_000;
 const MAX_BACKUPS = 10;
+/** Keep directory I/O bounded even when a project configures thousands of skills. */
+export async function mapSkillFiles(items, read, signal) {
+    const results = [];
+    for (let offset = 0; offset < items.length; offset += 16) {
+        signal?.throwIfAborted();
+        const batch = await Promise.allSettled(items.slice(offset, offset + 16).map(read));
+        for (const item of batch) {
+            if (item.status === "rejected")
+                throw item.reason;
+            results.push(item.value);
+        }
+    }
+    return results;
+}
 export class SkillConflictError extends Error {
     code = "AUTOSKILL_SKILL_CONFLICT";
 }
@@ -61,7 +76,7 @@ function metadata(content) {
     return { name: typeof data.name === "string" ? data.name : undefined,
         title: typeof meta["autoskill-title"] === "string" ? meta["autoskill-title"] : /^#\s+(.+)$/m.exec(body)?.[1],
         description: typeof data.description === "string" ? data.description : undefined, marked: meta.autoskill === true,
-        version: typeof meta["autoskill-revision"] === "string" ? meta["autoskill-revision"] : undefined, compatibility, compatibilityInvalid };
+        version: teamSkillRevision(meta, content), compatibility, compatibilityInvalid };
 }
 function textArray(values, label, required) {
     if (!Array.isArray(values) || required && values.length === 0 || values.length > 100)
@@ -220,57 +235,99 @@ export class SkillStore {
             await release();
         }
     }
-    async entry(file, archived) {
+    async entry(file, archived, teamTrust) {
         const id = path.basename(file) === "SKILL.md" ? path.basename(path.dirname(file)) : path.basename(file, ".md");
         const body = await fs.readFile(file, "utf8"), meta = metadata(body), source = await this.source(id, file), control = await this.control(id), sha256 = hash(body);
-        const ownership = !meta.marked ? "unmanaged" : source?.skillSha256 === sha256 ? "managed" : "user-modified", title = meta.title ?? meta.name ?? id;
+        const ownerMatch = meta.marked && source?.skillSha256 === sha256;
+        const teamMatch = !ownerMatch && !archived && meta.marked && !meta.compatibilityInvalid &&
+            teamRecordMatches(teamTrust ?? await readTeamTrust(this.root), this.skillsRoot, id, file, meta.version, body);
+        const ownership = ownerMatch ? "managed" : teamMatch ? "team-readonly" : meta.marked ? "user-modified" : "unmanaged";
+        const title = meta.title ?? meta.name ?? id;
         return { id, name: title, title, description: meta.description ?? "", path: file, content: body.slice(0, MAX_CONTENT_CHARS), contentComplete: body.length <= MAX_CONTENT_CHARS,
-            managed: ownership === "managed" && !archived && !control.pinned, ownership, sha256, generatedHash: source?.skillSha256, pinned: control.pinned === true,
+            managed: ownerMatch && !archived && !control.pinned, ownership, sha256, generatedHash: teamMatch ? sha256 : source?.skillSha256, pinned: control.pinned === true,
             compatibility: meta.compatibility, compatibilityInvalid: meta.compatibilityInvalid,
-            archived, version: source?.version ?? meta.version, updatedAt: source?.createdAt, usageCount: control.usageCount ?? 0, lastUsedAt: control.lastUsedAt,
+            archived, version: meta.version ?? (ownerMatch ? source?.version : undefined), updatedAt: ownerMatch ? source?.createdAt : undefined, usageCount: control.usageCount ?? 0, lastUsedAt: control.lastUsedAt,
             feedback: control.feedback ?? { success: 0, failure: 0 }, versionFeedback: control.feedbackSha256 === sha256 ? control.versionFeedback : { success: 0, failure: 0 } };
     }
-    async list() {
+    async discover(options = {}) {
         const result = [];
         for (const root of [{ directory: this.skillsRoot, archived: false }, { directory: path.join(this.stateRoot, "archives"), archived: true }]) {
-            if (!await this.directory(root.directory, false))
-                continue;
-            const queue = [{ directory: root.directory, depth: 0 }];
-            while (queue.length) {
-                const current = queue.shift();
-                if (!await this.directory(current.directory, false))
-                    continue;
-                const entries = (await fs.readdir(current.directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
-                if (current.depth > 0 && entries.some((entry) => entry.name === "SKILL.md")) {
-                    const file = path.join(current.directory, "SKILL.md"), entry = entries.find((item) => item.name === "SKILL.md");
-                    if (!entry.isFile() || entry.isSymbolicLink() || (await fs.lstat(file)).size > MAX_FILE_BYTES || !await this.regularFile(file))
+            let directories = [root.directory];
+            for (let depth = 0; depth <= 32 && directories.length; depth++) {
+                const next = [], files = [];
+                const groups = await mapSkillFiles(directories, async (directory) => {
+                    if (!await this.directory(directory, false))
+                        return [];
+                    return (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+                }, options.signal);
+                for (const [i, entries] of groups.entries()) {
+                    const directory = directories[i];
+                    const markdown = depth > 0 && entries.find(item => item.name === "SKILL.md");
+                    if (markdown) {
+                        if (markdown.isFile())
+                            files.push({ path: path.join(directory, markdown.name), legacy: entries.some(item => item.name === "SOURCE.json") });
                         continue;
-                    const id = path.basename(current.directory);
-                    if (await this.regularFile(this.pendingPath(id))) {
-                        const release = await this.lock(id);
-                        try {
-                            await this.recover(id, file);
-                        }
-                        finally {
-                            await release();
+                    }
+                    for (const item of entries) {
+                        if (item.name.startsWith(".") || item.name === "node_modules" || item.isSymbolicLink())
+                            continue;
+                        if (item.isDirectory())
+                            next.push(path.join(directory, item.name));
+                        else if (depth === 0 && item.isFile() && item.name.endsWith(".md") && item.name !== "SKILL.md") {
+                            files.push({ path: path.join(directory, item.name), legacy: entries.some(entry => entry.name === "SOURCE.json") });
                         }
                     }
-                    await this.migrateLegacy(id, file);
-                    result.push(await this.entry(file, root.archived));
-                    continue;
                 }
-                for (const entry of entries) {
-                    if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.isSymbolicLink())
-                        continue;
-                    const file = path.join(current.directory, entry.name);
-                    if (entry.isDirectory() && current.depth < 32)
-                        queue.push({ directory: file, depth: current.depth + 1 });
-                    else if (current.depth === 0 && entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md" && (await fs.lstat(file)).size <= MAX_FILE_BYTES && await this.regularFile(file))
-                        result.push(await this.entry(file, root.archived));
-                }
+                const found = await mapSkillFiles(files, async ({ path: file, legacy }) => {
+                    const stat = await statOrUndefined(file);
+                    if (!stat?.isFile() || stat.size > MAX_FILE_BYTES)
+                        return;
+                    const standard = path.basename(file) === "SKILL.md";
+                    const id = standard ? path.basename(path.dirname(file)) : path.basename(file, ".md");
+                    const privateSource = this.sourcePath(id);
+                    const privateDirectory = await this.directory(path.dirname(privateSource), false);
+                    if (standard && !options.readOnly) {
+                        if (privateDirectory && await statOrUndefined(this.pendingPath(id))) {
+                            const release = await this.lock(id);
+                            try {
+                                await this.recover(id, file);
+                            }
+                            finally {
+                                await release();
+                            }
+                        }
+                        if (legacy)
+                            await this.migrateLegacy(id, file);
+                    }
+                    if (options.index) {
+                        const dependencies = [privateSource, this.controlPath(id), ...(legacy ? [path.join(path.dirname(file), "SOURCE.json")] : [])];
+                        const states = await Promise.all(dependencies.map(target => statOrUndefined(target)));
+                        for (const state of states) {
+                            if (state && (!state.isFile() || state.size > MAX_FILE_BYTES))
+                                throw new Error("Invalid skill metadata file.");
+                        }
+                        const stamp = [stat, ...states].map(state => state ? [state.dev, state.ino, state.ctimeMs, state.mtimeMs, state.size].join("/") : "-").join("|");
+                        return { id, path: file, archived: root.archived, stamp };
+                    }
+                    return { id, path: file, archived: root.archived, stamp: "" };
+                }, options.signal);
+                result.push(...found.filter((file) => !!file));
+                directories = next;
             }
         }
         return result;
+    }
+    /** Read the current body and ownership from disk before exposing a selected skill. */
+    async readFresh(file, teamTrust) {
+        const expectedRoot = file.archived ? path.join(this.stateRoot, "archives") : this.skillsRoot;
+        if (!inside(expectedRoot, file.path) || !await this.regularFile(file.path))
+            return;
+        return this.entry(file.path, file.archived, teamTrust);
+    }
+    async list(options = {}) {
+        const [files, teamTrust] = await Promise.all([this.discover(options), readTeamTrust(this.root)]);
+        const entries = await mapSkillFiles(files, file => this.readFresh(file, teamTrust));
+        return entries.filter((skill) => !!skill);
     }
     async find(id) {
         assertId(id);

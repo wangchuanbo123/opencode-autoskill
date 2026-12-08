@@ -53,6 +53,11 @@ export interface QueueState extends Omit<RuntimeState, "version"> {
     inputTokens?: number;
     inputTokensDay?: string;
     capabilities?: HostCapabilities;
+    reuseCapabilities?: HostCapabilities;
+    openCodeCapabilities?: {
+        review: HostCapabilities;
+        reuse: HostCapabilities;
+    };
     lastRecoveryAt?: number;
     observedSkillTools?: Record<string, boolean>;
     [key: string]: unknown;

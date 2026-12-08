@@ -6,6 +6,8 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { parse } from "jsonc-parser";
 import { runCli } from "../bin/autoskill.mjs";
+import { AutoSkillEngine } from "../dist/engine.js";
+import type { EnginePort } from "../src/types.ts";
 
 const silent = { out() {}, error() {} };
 
@@ -237,6 +239,61 @@ test("doctor distinguishes unavailable CLI from a supported host and never print
   assert.equal(result.supported, false);
   assert.equal(result.hostActivation, "not-observed");
   assert.doesNotMatch(JSON.stringify(result), /fake-secret-never-print/);
+});
+
+test("doctor accepts untested compatible patches, reports missing current interfaces, and shares results with --host opencode", async t => {
+  const { project, root } = await fixture(t);
+  await fs.writeFile(path.join(project, "opencode.json"), JSON.stringify({ plugins: [{ package: "opencode-autoskill" }] }));
+  const windows = process.platform === "win32";
+  const binary = path.join(root, windows ? "opencode.cmd" : "opencode");
+  const setVersion = (version: string) => fs.writeFile(binary, windows ? `@echo off\r\necho ${version}\r\n` : `#!/bin/sh\necho ${version}\n`, { mode: 0o700 });
+  async function doctor(...extra: string[]) {
+    let output = "";
+    const code = await runCli(["doctor", "--project", project, "--opencode", binary, ...extra],
+      { out(value: string) { output = value; }, error(value: string) { assert.fail(value); } });
+    return { code, result: JSON.parse(output) };
+  }
+  for (const [version, tested] of [["2.2.7", true], ["2.2.8", false]] as const) {
+    await setVersion(version);
+    const { code, result } = await doctor();
+    assert.equal(code, 0);
+    assert.equal(result.configurationReady, true);
+    assert.equal(result.versionPolicy.inRange, true);
+    assert.equal(result.versionPolicy.tested, tested);
+    assert.equal(result.testedVersion, tested ? version : null);
+    assert.equal(result.diagnosis, "awaiting-host");
+    assert.match(result.nextAction, /启动 OpenCode/);
+  }
+  // Two engines in one project: a later portable observation must not erase the native observation.
+  const valid = { hostVersion: "2.2.8", supported: true, missing: [] };
+  const port: EnginePort = { root: project, compatibilityHostId: "opencode", capabilities: valid,
+    reuseCapabilities: { ...valid, supported: false, missing: ["session.hook"] }, backgroundWorker: false,
+    snapshot: async () => { throw new Error("no task"); }, generate: async () => "", listSkills: async () => [], reloadSkills: async () => {}, log() {} };
+  const native = new AutoSkillEngine(port);
+  await native.dispose();
+  const portableCapabilities = { ...valid, hostVersion: "portable-events-v1" };
+  const portable = new AutoSkillEngine({ ...port, compatibilityHostId: undefined, hostId: "codex", capabilities: portableCapabilities, reuseCapabilities: portableCapabilities });
+  await portable.dispose();
+  for (const flags of [[], ["--host", "opencode"]]) {
+    const { code, result } = await doctor(...flags);
+    assert.equal(code, 1);
+    assert.equal(result.configurationReady, true);
+    assert.equal(result.hostActivation, "observed");
+    assert.equal(result.diagnosis, "missing-capabilities");
+    assert.match(result.nextAction, /session\.hook/);
+  }
+  // A different CLI release needs fresh runtime evidence.
+  await setVersion("2.3.0");
+  assert.equal((await doctor()).result.diagnosis, "awaiting-host");
+  await setVersion("2.5.0");
+  for (const flags of [[], ["--host", "opencode"]]) {
+    const { code, result } = await doctor(...flags);
+    assert.equal(code, 1);
+    assert.equal(result.configurationReady, true);
+    assert.equal(result.versionPolicy.inRange, false);
+    assert.equal(result.hostActivation, "not-observed");
+    assert.equal(result.diagnosis, "unsupported-version");
+  }
 });
 
 test("native installer infers v1 from a CLI shim and doctor probes the server entry and configured reviewer", async t => {

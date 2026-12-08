@@ -112,7 +112,7 @@ export interface ExistingSkill {
     title?: string;
     sha256?: string;
     generatedHash?: string;
-    ownership?: "managed" | "user-modified" | "unmanaged";
+    ownership?: "managed" | "team-readonly" | "user-modified" | "unmanaged";
     pinned?: boolean;
     archived?: boolean;
     version?: string;
@@ -230,6 +230,8 @@ export interface EnginePort {
     hostCapabilities?: string[];
     /** Disable automatic draining in short-lived capture hooks. Manual review remains available. */
     backgroundWorker?: boolean;
+    /** Portable hooks inject references directly and do not filter a native skill catalog. */
+    nativeReuseCatalog?: boolean;
     options?: Record<string, unknown>;
     capabilities?: HostCapabilities;
     reuseCapabilities?: HostCapabilities;

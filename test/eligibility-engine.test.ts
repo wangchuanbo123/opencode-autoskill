@@ -15,7 +15,7 @@ import { DraftStore } from "../dist/drafts.js";
 import manifest from "../package.json" with { type: "json" };
 
 const corpus = JSON.parse(await fs.readFile(new URL("../evaluation/complexity.json", import.meta.url), "utf8"));
-async function fixture(t: test.TestContext, caseId: string, overrides: Record<string, unknown> = {}) {
+async function fixture(t: test.TestContext, caseId: string, overrides: Record<string, unknown> = {}, initialJob?: "pending") {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "autoskill-eligibility-"));
   const snapshot: TaskSnapshot = structuredClone(corpus.cases.find((item: any) => item.id === caseId).snapshot);
   snapshot.directory = root;
@@ -31,11 +31,7 @@ async function fixture(t: test.TestContext, caseId: string, overrides: Record<st
   let calls = 0;
   const port: EnginePort = { root, options, snapshot: async () => structuredClone(snapshot), generate: async () => { calls++; return JSON.stringify(output); },
     listSkills: async () => [], reloadSkills: async () => {}, log: () => {} };
-  const engine = new AutoSkillEngine(port);
-  await engine.status();
   const queue = new QueueStore(root);
-  t.after(async () => { await engine.dispose(); await queue.close(); assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(root).startsWith("autoskill-eligibility-")); await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
   const packet = () => collectTasks(snapshot, readOptions(options), root)[0]!;
   async function seed(status: "pending" | "skipped" | "saved", extra: Record<string, unknown> = {}) {
     const p = packet();
@@ -43,6 +39,12 @@ async function fixture(t: test.TestContext, caseId: string, overrides: Record<st
       status, attempts: 0, createdAt: Date.now(), updatedAt: Date.now(), nextRunAt: 0, ...extra });
     return p.id;
   }
+  // A recovered job must exist before the worker's first poll, even on busy CI hosts.
+  if (initialJob) await seed(initialJob);
+  const engine = new AutoSkillEngine(port);
+  t.after(async () => { await engine.dispose(); await queue.close(); assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith("autoskill-eligibility-")); await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
+  await engine.status();
   async function waitTerminal(id: string) {
     for (let index = 0; index < 150; index++) {
       const job = (await queue.read()).jobs[id];
@@ -97,9 +99,8 @@ test("legacy below-threshold skips are rescreened under the new policy; publishe
 });
 
 test("legacy pending count-only jobs are blocked before model calls and budget reservations", async (t) => {
-  const f = await fixture(t, "repeated-identical-read");
-  const id = await f.seed("pending");
-  const job = await f.waitTerminal(id);
+  const f = await fixture(t, "repeated-identical-read", {}, "pending");
+  const job = await f.waitTerminal(f.packet().id);
   assert.equal(job.status, "skipped");
   assert.equal(job.reasonCode, "below_complexity_threshold");
   assert.equal((job.preScreen as any).version, "evidence-v1");

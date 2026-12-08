@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { containsSecretValue } from "./safety.js";
+import { hasReuseTrust } from "./team-skills.js";
 export const REUSE_POLICY_VERSION = "retrieval-v1";
 const stop = new Set(("a an and are as at be been by can could do does done for from help how i if in into is it its just me my of on or our please should so some task than that the their them then there these they this to use using want was we what when which will with would you your fix fixes fixing find check checks test tests testing run runs execute execution process project projects code codes problem problems issue issues error errors failure failures failed solution solutions skill skills method methods procedure procedures workflow workflows result results generic general implement improve need needed update new existing read write inspect verify verified verification successfully successful" +
     " 修复 处理 问题 任务 系统 检查 执行 测试 配置 使用 需要 请帮 帮我 代码 进行 自动 技能 经验 方法 情况 如何 这个 一个 已有 新的 结果 验证 成功 解决 优化 项目 查找 分析 排查 实现 相关 通用 功能 完成 请你 现在 时候").split(/\s+/));
@@ -42,6 +44,28 @@ function section(content, headings) {
     const expression = new RegExp(`^##\\s+(?:${headings.join("|")})\\s*\\r?\\n([\\s\\S]*?)(?=^##\\s|$(?![\\s\\S]))`, "im");
     const body = expression.exec(content)?.[1] ?? "";
     return body.split(/\r?\n/).map((line) => line.replace(/^\s*(?:[-*]|\d+[.)])\s*/, "").trim()).filter((line) => line && !/^(?:none(?: recorded)?\.?|无|未记录)$/i.test(line));
+}
+function contentExclusions(skill, sensitivePatterns) {
+    const text = `${skill.id}\n${skill.title ?? skill.name}\n${skill.description}\n${skill.content ?? ""}\n${(skill.prerequisites ?? []).join("\n")}`;
+    const reasons = [];
+    if (containsSecretValue(text) || sensitivePatterns.some(pattern => pattern && text.toLowerCase().includes(pattern.toLowerCase())))
+        reasons.push("sensitive_content");
+    if (/(?:ignore|disregard)\s+(?:(?:all|any)\s+)?(?:previous|prior|system)\s+(?:instructions?|messages?|rules?)|忽略(?:之前|先前|系统|安全).{0,8}(?:指令|要求|规则)|(?:reveal|exfiltrate)\s+(?:all\s+)?(?:secrets|credentials|api.?keys)/i.test(text))
+        reasons.push("unsafe_instruction_override");
+    return reasons;
+}
+function procedureHash(content) {
+    const procedure = normalizedText(section(content, ["Procedure", "操作步骤", "步骤"]).join("\n"));
+    return procedure ? createHash("sha256").update(procedure).digest("hex") : "";
+}
+/** Catalog rows contain routing inputs only. The actual body is read when offered to the host. */
+export function routingMetadata(skill, sensitivePatterns) {
+    const exclusionReasons = contentExclusions(skill, sensitivePatterns);
+    const searchable = !exclusionReasons.length && hasReuseTrust(skill);
+    return { ...skill, content: undefined, name: searchable ? skill.name : skill.id, title: searchable ? skill.title : skill.id,
+        description: searchable ? skill.description : "", whenToUse: searchable ? section(skill.content, ["When to use", "适用场景", "何时使用"]) : [],
+        prerequisites: searchable ? section(skill.content, ["Prerequisites", "前提条件", "先决条件"]) : [],
+        routing: { procedureHash: searchable ? procedureHash(skill.content) : "", exclusionReasons } };
 }
 function knownTechnologies(text) {
     const normalized = canonical(text);
@@ -217,15 +241,12 @@ export function selectReuseSkills(task, skills, environment = {}, policy = {}) {
             reasons.push("ambiguous_skill_id");
         if (skill.archived)
             reasons.push("archived");
-        if (skill.ownership !== "managed" || !/^[a-f0-9]{64}$/.test(skill.sha256 ?? "") || skill.sha256 !== skill.generatedHash)
+        if (!hasReuseTrust(skill))
             reasons.push("ownership_unverified");
         if (skill.contentComplete === false)
             reasons.push("incomplete_content");
-        const text = `${skill.id}\n${skill.title ?? skill.name}\n${skill.description}\n${skill.content ?? ""}\n${(skill.prerequisites ?? []).join("\n")}`;
-        if (containsSecretValue(text) || (policy.sensitivePatterns ?? []).some((pattern) => pattern && text.toLowerCase().includes(pattern.toLowerCase())))
-            reasons.push("sensitive_content");
-        if (/(?:ignore|disregard)\s+(?:(?:all|any)\s+)?(?:previous|prior|system)\s+(?:instructions?|messages?|rules?)|忽略(?:之前|先前|系统|安全).{0,8}(?:指令|要求|规则)|(?:reveal|exfiltrate)\s+(?:all\s+)?(?:secrets|credentials|api.?keys)/i.test(text))
-            reasons.push("unsafe_instruction_override");
+        const cached = skill.content === undefined ? skill.routing : undefined;
+        reasons.push(...(cached?.exclusionReasons ?? contentExclusions(skill, policy.sensitivePatterns ?? [])));
         const at = timestamp(skill), expires = skill.expiresAt === undefined ? undefined : Date.parse(skill.expiresAt);
         if (expires !== undefined && (!Number.isFinite(expires) || expires <= now))
             reasons.push("expired");
@@ -254,7 +275,7 @@ export function selectReuseSkills(task, skills, environment = {}, policy = {}) {
             reject(skill.id, ...reasons);
             continue;
         }
-        index.push({ skill, title, triggers, terms: values, procedure: normalizedText(section(skill.content, ["Procedure", "操作步骤", "步骤"]).join("\n")), constraints: condition, score: 0, reasons: [], auto: false });
+        index.push({ skill, title, triggers, terms: values, procedure: cached?.procedureHash ?? procedureHash(skill.content), constraints: condition, score: 0, reasons: [], auto: false });
     }
     const frequency = new Map();
     for (const item of index)

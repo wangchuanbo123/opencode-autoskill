@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { resolveStorageLayout } from "../storage-layout.js";
+import { readTeamTrust, teamRecordMatches, teamSkillRevision } from "../team-skills.js";
 import { compatibilityReasons, normalizeCompatibility } from "../compatibility.js";
 import { acquireFileLock } from "../lock.js";
 import { assertSafePath, ensurePortablePrivate, normalizeHost, readPortableConfig, readSafeFile, sha256, writeSafeFile } from "./install.js";
@@ -18,7 +19,8 @@ function exportManifest(value, host) {
     if (!manifest || manifest.schemaVersion !== 1 || manifest.host !== host || !manifest.skills || typeof manifest.skills !== "object" || Array.isArray(manifest.skills))
         throw new Error("Invalid native export manifest.");
     for (const [id, record] of Object.entries(manifest.skills)) {
-        if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || !record || !hashPattern.test(record.sourceHash) || !hashPattern.test(record.exportHash))
+        if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || !record || !hashPattern.test(record.sourceHash) || !hashPattern.test(record.exportHash) ||
+            (record.teamReadonly !== undefined && record.teamReadonly !== true))
             throw new Error("Invalid native export ownership record.");
         exportPath(host, record.file);
     }
@@ -84,7 +86,41 @@ async function recoverExports(root, host, manifestFile, journalFile, dryRun) {
 }
 /** A read-only scan avoids SkillStore.list's legacy/recovery mutations in dry-run. */
 async function managedSkills(root) {
-    const layout = resolveStorageLayout(root), result = [];
+    const layout = resolveStorageLayout(root), result = [], teamTrust = await readTeamTrust(root);
+    const consider = async (file, id) => {
+        if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
+            return;
+        const content = await readSafeFile(file, 256_000);
+        if (!content)
+            return;
+        const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+        if (!frontmatter)
+            return;
+        let data;
+        try {
+            data = parseYaml(frontmatter[1], { maxAliasCount: 20, uniqueKeys: true });
+        }
+        catch {
+            return;
+        }
+        if (data?.metadata?.autoskill !== true)
+            return;
+        if (await readSafeFile(path.join(layout.stateRoot, "provenance", id, "PUBLISH.json")))
+            throw new Error(`Pending skill publication must be recovered before sync: ${id}`);
+        const sourceText = await readSafeFile(path.join(layout.stateRoot, "provenance", id, "SOURCE.json")) ?? await readSafeFile(path.join(path.dirname(file), "SOURCE.json"));
+        const source = sourceText ? JSON.parse(sourceText) : undefined, hash = sha256(content);
+        const owned = source?.skillId === id && source.skillSha256 === hash;
+        if (!owned && !teamRecordMatches(teamTrust, layout.skillsRoot, id, file, teamSkillRevision(data.metadata, content), content))
+            return;
+        let compatibility, compatibilityInvalid = false;
+        try {
+            compatibility = normalizeCompatibility(data.metadata["autoskill-compatibility"]);
+        }
+        catch {
+            compatibilityInvalid = true;
+        }
+        result.push({ id, path: file, sha256: hash, compatibility, compatibilityInvalid, teamReadonly: owned ? undefined : true });
+    };
     const scan = async (directory, depth) => {
         await assertSafePath(directory);
         let entries;
@@ -97,40 +133,7 @@ async function managedSkills(root) {
             throw error;
         }
         if (depth > 0 && entries.some(entry => entry.name === "SKILL.md")) {
-            const id = path.basename(directory);
-            if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
-                return;
-            const file = path.join(directory, "SKILL.md"), content = await readSafeFile(file, 256_000);
-            if (!content)
-                return;
-            const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
-            if (!frontmatter)
-                return;
-            let data;
-            try {
-                data = parseYaml(frontmatter[1], { maxAliasCount: 20, uniqueKeys: true });
-            }
-            catch {
-                return;
-            }
-            if (data?.metadata?.autoskill !== true)
-                return;
-            if (await readSafeFile(path.join(layout.stateRoot, "provenance", id, "PUBLISH.json")))
-                throw new Error(`Pending skill publication must be recovered before sync: ${id}`);
-            const sourceText = await readSafeFile(path.join(layout.stateRoot, "provenance", id, "SOURCE.json")) ?? await readSafeFile(path.join(directory, "SOURCE.json"));
-            if (!sourceText)
-                return;
-            const source = JSON.parse(sourceText), hash = sha256(content);
-            if (source.skillId === id && source.skillSha256 === hash) {
-                let compatibility, compatibilityInvalid = false;
-                try {
-                    compatibility = normalizeCompatibility(data.metadata["autoskill-compatibility"]);
-                }
-                catch {
-                    compatibilityInvalid = true;
-                }
-                result.push({ id, path: file, sha256: hash, compatibility, compatibilityInvalid });
-            }
+            await consider(path.join(directory, "SKILL.md"), path.basename(directory));
             return;
         }
         for (const entry of entries) {
@@ -138,6 +141,11 @@ async function managedSkills(root) {
                 throw new Error(`Skill sync refuses symbolic links: ${path.join(directory, entry.name)}`);
             if (entry.isDirectory() && !entry.name.startsWith(".") && depth < 32)
                 await scan(path.join(directory, entry.name), depth + 1);
+            if (depth === 0 && entry.isFile() && entry.name !== "SKILL.md" && entry.name.endsWith(".md")) {
+                const file = path.join(directory, entry.name);
+                if ((await fs.lstat(file)).size <= 256_000)
+                    await consider(file, path.basename(file, ".md"));
+            }
         }
     };
     await scan(layout.skillsRoot, 0);
@@ -177,6 +185,7 @@ export async function syncNativeSkills(input) {
 }
 async function syncUnlocked(input) {
     const root = path.resolve(input.root), host = normalizeHost(input.host), layout = resolveStorageLayout(root);
+    const sameLibrary = path.resolve(root, destinations[host]) === layout.skillsRoot;
     const manifestFile = path.join(root, ".autoskill", "exports", `${host}.json`), journalFile = path.join(root, ".autoskill", "exports", `${host}.pending.json`);
     const recovery = await recoverExports(root, host, manifestFile, journalFile, input.dryRun === true), oldText = recovery.text;
     const previous = exportManifest(oldText ? JSON.parse(oldText) : { schemaVersion: 1, host, skills: {} }, host);
@@ -184,6 +193,8 @@ async function syncUnlocked(input) {
     const config = await readPortableConfig(root), capabilities = config.adapters[host]?.capabilities ?? [];
     const next = { ...previous.skills }, writes = [], deletes = [], conflicts = [], skipped = [];
     const removeOwnedExport = async (id, record, revoked = false) => {
+        if (sameLibrary)
+            return;
         exportPath(host, record.file);
         const file = path.join(root, record.file), content = await readSafeFile(file);
         if (content !== undefined && sha256(content) !== record.exportHash) {
@@ -205,7 +216,7 @@ async function syncUnlocked(input) {
             continue;
         }
         const relative = path.join(destinations[host], skill.id, "SKILL.md"), file = path.join(root, relative);
-        if (path.resolve(file) === path.resolve(skill.path))
+        if (sameLibrary)
             continue;
         const content = await readSafeFile(skill.path);
         if (content === undefined || sha256(content) !== skill.sha256)
@@ -218,14 +229,13 @@ async function syncUnlocked(input) {
         const expected = existing === undefined ? null : sha256(existing);
         if (existing !== content)
             writes.push({ file, content, expected, id: skill.id });
-        next[skill.id] = { file: relative, sourceHash: skill.sha256, exportHash: sha256(content) };
+        next[skill.id] = { file: relative, sourceHash: skill.sha256, exportHash: sha256(content), ...(skill.teamReadonly && { teamReadonly: true }) };
     }
-    if (input.prune)
-        for (const [id, record] of Object.entries(previous.skills)) {
-            if (skills.some(skill => skill.id === id))
-                continue;
-            await removeOwnedExport(id, record);
-        }
+    for (const [id, record] of Object.entries(previous.skills)) {
+        if ((!input.prune && !record.teamReadonly) || skills.some(skill => skill.id === id))
+            continue;
+        await removeOwnedExport(id, record, record.teamReadonly);
+    }
     if (!input.dryRun) {
         await ensurePortablePrivate(root);
         const after = { schemaVersion: 1, host, skills: next };

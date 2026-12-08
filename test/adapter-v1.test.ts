@@ -82,6 +82,19 @@ test("both loader contracts are present and v1 tools work without a reviewer", a
   }
 });
 
+test("v1 reports an absent snapshot API while retaining supported reuse", async t => {
+  const { input, ctx } = await host(t);
+  delete input.client.session.messages;
+  const hooks = await setupV1Adapter(input, { reviewer: { type: "openai-compatible", model: "fixture", baseUrl: "http://localhost/v1" },
+    globalStateDirectory: path.join(input.directory, "private-state") });
+  try {
+    const status = JSON.parse(await hooks.tool.autoskill_status.execute({}, ctx));
+    assert.deepEqual(status.capabilities, { hostVersion: "v1", supported: false, missing: ["session.messages"] });
+    assert.equal(status.reuse.capabilities.supported, true);
+    assert.equal(JSON.parse(await hooks.tool.autoskill_review.execute({}, ctx)).reasonCode, "host_api_unavailable");
+  } finally { await hooks.dispose(); }
+});
+
 test("v1 callbacks use wrapped SDK results, scoped transient reuse and one shutdown", async t => {
   const { input, row, ctx } = await host(t);
   const scheduled = [], prepared = [], reviews = [];

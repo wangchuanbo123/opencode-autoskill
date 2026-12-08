@@ -11,6 +11,8 @@ import { runCli } from "../bin/autoskill.mjs";
 import type { EnginePort, ReviewDecision, TaskSnapshot } from "../src/types.ts";
 import { digest } from "../dist/tasks.js";
 import { AutoSkillEngine } from "../dist/engine.js";
+import { readSkillIndex } from "../dist/skill-index.js";
+import { DatabaseSync } from "node:sqlite";
 
 const corpus = JSON.parse(await fs.readFile(new URL("../evaluation/reuse.json", import.meta.url), "utf8"));
 async function fixture(t: test.TestContext, options: Record<string, unknown> = {}, ids = ["migration-lock-retry", "tenant-invoice-cache"]) {
@@ -82,6 +84,53 @@ test("changed, archived and over-budget bodies are not injected or silently trun
   await fs.appendFile(skill.path, "\nManual changes must not be automatically loaded.\n");
   assert.doesNotMatch((await g.engine.context("session-a", undefined, "user-a"))!.text, /Retry transient locks within a deadline/);
   assert.equal((await g.engine.load({ sessionId: "session-a", skillId: "migration-lock-retry" }) as any).status, "skipped");
+});
+
+test("restarted catalogs read only changed bodies, repair damaged rows, and omit skill procedures", async t => {
+  const f = await fixture(t);
+  const store = new SkillStore(f.root);
+  const read = t.mock.method(store, "readFresh");
+  const initial = await readSkillIndex(store, []);
+  assert.equal(read.mock.callCount(), 2);
+  assert.ok(initial.catalog.every(row => row.content === undefined));
+  const db = new DatabaseSync(path.join(f.root, ".opencode", "autoskill", "skill-index.sqlite"));
+  try {
+    const rows = db.prepare("SELECT path,metadata FROM skill_index").all() as { path: string; metadata: string }[];
+    assert.equal(rows.length, 2);
+    assert.doesNotMatch(JSON.stringify(rows), /Retry transient locks within a deadline/);
+    await readSkillIndex(store, []);
+    assert.equal(read.mock.callCount(), 2);
+    db.prepare("UPDATE skill_index SET metadata='broken' WHERE path=?").run(rows[0]!.path);
+    const repaired = await readSkillIndex(store, []);
+    assert.equal(read.mock.callCount(), 3);
+    assert.deepEqual(repaired.catalog.map(row => row.sha256), initial.catalog.map(row => row.sha256));
+  } finally { db.close(); }
+  const edited = initial.catalog[0]!;
+  await fs.appendFile(edited.path, "\nEdited outside AutoSkill\n");
+  const refreshed = await readSkillIndex(store, [], undefined, initial);
+  assert.equal(read.mock.callCount(), 4);
+  assert.equal(refreshed.catalog.find(item => item.id === edited.id)?.ownership, "user-modified");
+});
+
+test("new duplicate paths between prepare and context invalidate the original admission", async t => {
+  const f = await fixture(t);
+  await f.prepare();
+  const { skill } = await f.store.inspect("migration-lock-retry");
+  const duplicate = path.join(f.root, ".opencode", "skills", "nested", skill.id, "SKILL.md");
+  await fs.mkdir(path.dirname(duplicate), { recursive: true });
+  await fs.copyFile(skill.path, duplicate);
+  const context = await f.engine.context("session-a", undefined, "user-a");
+  assert.ok(!context!.candidateIds.includes(skill.id));
+  assert.equal((await f.engine.load({ sessionId: "session-a", skillId: skill.id }) as any).status, "skipped");
+});
+
+test("a later search drops a previously loaded revision after an external edit", async t => {
+  const f = await fixture(t); await f.prepare(); await f.engine.context("session-a", undefined, "user-a");
+  const { skill } = await f.store.inspect("migration-lock-retry");
+  await fs.appendFile(skill.path, "\nHandwritten revision\n");
+  const next = await f.engine.search({ sessionId: "session-a", query: "cross tenant invoice cache collision" }) as any;
+  assert.ok(next.candidates.some((item: any) => item.id === "tenant-invoice-cache"));
+  assert.ok(!next.candidates.some((item: any) => item.id === skill.id));
 });
 
 test("task outcome and loading do not become success feedback; model and user reports remain separate", async (t) => {

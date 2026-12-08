@@ -53,10 +53,17 @@ export class AutoSkillEngine {
       this.root = await fs.realpath(initial); this.store = new SkillStore(this.root); this.queue = new QueueStore(this.root);
       this.global = new GlobalBudgetStore(this.options.globalStateDirectory); this.drafts = new DraftStore(this.root);
       this.reuse = new ReuseEngine(this.root, this.options, this.port);
-      const recovery = await this.queue.recover(); await this.store.list();
+      const recovery = await this.queue.recover();
+      // Native hosts discover skills during startup. Portable commands recover any
+      // pending skill writes when actually reading the catalog or reconciling a job.
+      if (this.port.nativeReuseCatalog !== false) await this.store.list();
       await this.reconcile(recovery.publications);
       await this.queue.transaction((state) => { state.capabilities = this.port.capabilities ?? { supported: true, missing: [], hostVersion: "not-reported" };
-        state.reuseCapabilities = this.port.reuseCapabilities ?? { supported: true, missing: [], hostVersion: "not-reported" }; state.lastRecoveryAt = Date.now(); });
+        state.reuseCapabilities = this.port.reuseCapabilities ?? { supported: true, missing: [], hostVersion: "not-reported" };
+        if (this.port.compatibilityHostId === "opencode") {
+          state.openCodeCapabilities = { review: state.capabilities, reuse: state.reuseCapabilities };
+        }
+        state.lastRecoveryAt = Date.now(); });
       this.wake(250);
     })();
     void this.ready.catch(() => { this.lastFailure = result("failed", "initialization_failed", "AutoSkill initialization failed; run doctor for runtime and path diagnostics."); this.port.log("error", this.lastFailure.reason); });

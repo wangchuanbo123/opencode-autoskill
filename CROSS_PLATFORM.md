@@ -132,6 +132,7 @@ Existing project/user budgets apply by default. If you set `providerAllowlist`, 
 .autoskill/
 ├─ config.json                    Shareable configuration, no credentials
 ├─ skills/<id>/SKILL.md            Canonical skill body; can be committed to Git
+├─ team-skills.json                Optional manifest of skill versions shared through Git
 ├─ runtime/                       Private evidence, queue, feedback, and provenance
 ├─ config-backups/                Private configuration backups
 ├─ installations/                 Managed fields and installation identity
@@ -140,6 +141,8 @@ Existing project/user budgets apply by default. If you set `providerAllowlist`, 
 
 Private directories have ignore rules. Skills do not contain their full source evidence. Platforms in the same workspace share skills and feedback, while tasks and workers are isolated by host/workspace.
 
+For another checkout, run `autoskill skills share <id>` in the authoring project and commit the Markdown and manifest together. In the receiving checkout, review `autoskill skills trust --dry-run` and the Markdown, then run `autoskill skills trust <id>` for read-only reuse. Omitting the ID accepts all matching entries. The local approval binds the project, path, version and content hash. Git checkout conversion between LF and CRLF is supported. Use `autoskill skills untrust <id>` to revoke approval. If you exported that skill, run `sync` for each destination host to withdraw its unchanged native copy.
+
 Skills are routed through hooks/MCP by default. Export explicitly when native host discovery is needed:
 
 ```powershell
@@ -147,7 +150,7 @@ node bin/autoskill.mjs sync --host codex --project D:\your-project --dry-run
 node bin/autoskill.mjs sync --host codex --project D:\your-project
 ```
 
-Export destinations are Claude `.claude/skills`, Codex `.agents/skills`, Gemini `.gemini/skills`, Cursor `.cursor/skills`, and OpenCode `.opencode/skills`. Managed provenance and body hashes must match. Manually edited copies are listed as conflicts and are not overwritten. `--prune` removes only obsolete copies that are in the export manifest and still match their hashes. Hosts may discover multiple directories, so avoid manually duplicating skills with the same name. The OpenCode v2 adapter validates and associates managed export aliases. On v1, AutoSkill reads skills directly from the project store. Native rediscovery follows the v1 host lifecycle.
+Export destinations are Claude `.claude/skills`, Codex `.agents/skills`, Gemini `.gemini/skills`, Cursor `.cursor/skills`, and OpenCode `.opencode/skills`. Each source must match local provenance or an approved team revision. Manually edited copies are listed as conflicts and are not overwritten. `--prune` removes only obsolete copies that are in the export manifest and still match their hashes. Hosts may discover multiple directories, so avoid manually duplicating skills with the same name. The OpenCode v2 adapter validates and associates managed export aliases. On v1, AutoSkill reads skills directly from the project store. Native rediscovery follows the v1 host lifecycle.
 
 Optional skill compatibility declarations are stored in `metadata.autoskill-compatibility`:
 
@@ -229,11 +232,14 @@ $env:OPENCODE_BIN = 'D:\tools\opencode-v2\opencode.exe'
 npm run smoke
 npm run smoke:reuse
 npm run smoke:portable
+npm run smoke:scale
 npm pack --pack-destination artifacts
 npm run package-check -- .\artifacts\opencode-autoskill-0.5.0.tgz
 ```
 
 `smoke:portable` uses temporary projects, actual hook CLI/worker/MCP subprocesses, and a local mock reviewer to verify Claude → Codex saving, reuse, and feedback without external credentials. It verifies the integration, not native-client acceptance, real model quality, or compatibility across operating systems.
+
+`smoke:scale` starts 100 separate Claude adapter hook processes against a temporary library of 100 skills. It alternates matching and unrelated prompts and checks the returned procedure or empty shortlist and task token. The report includes first-run, median and P95 wall times with process startup included. The reference Windows acceptance budget is 1,500 ms at P95. Run it separately from the parallel test suite to measure the host under comparable load.
 
 Available interfaces are `opencode-autoskill/core`, `opencode-autoskill/adapters`, and `opencode-autoskill/portable`. The default OpenCode entry point remains `opencode-autoskill`. Additional hosts can reuse the core by implementing normalized events, capability declarations, configuration installation, and host fixtures.
 

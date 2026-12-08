@@ -20,6 +20,18 @@ test("migration refuses pending queues and dry-run writes nothing", async t => {
   await migrateProject({ root, dryRun: true }); await assert.rejects(fs.access(path.join(root, ".autoskill")));
   await assert.rejects(migrateProject({ root }), /offline queue/); await assert.rejects(fs.access(path.join(root, ".autoskill", "config.json")));
 });
+test("migration rebuilds the derived lookup index and retains authoritative runtime data", async t => {
+  const root = await fixture(t);
+  const legacy = path.join(root, ".opencode", "autoskill"), portable = path.join(root, ".autoskill", "runtime");
+  await fs.writeFile(path.join(legacy, "skill-index.sqlite"), "stale disposable cache");
+  await fs.writeFile(path.join(legacy, "skill-index.sqlite-wal"), "stale cache sidecar");
+  await fs.writeFile(path.join(legacy, "state.json"), "{}");
+  assert.equal((await migrateProject({ root })).status, "migrated");
+  assert.deepEqual(await fs.readdir(portable), ["state.json"]);
+  await fs.writeFile(path.join(portable, "skill-index.sqlite"), "regenerated cache");
+  assert.equal((await migrateProject({ root, rollback: true })).status, "rolled-back");
+  assert.equal(await fs.readFile(path.join(legacy, "state.json"), "utf8"), "{}");
+});
 test("migration preserves manual skill ownership and keeps legacy evidence private", async t => {
   const root = await fixture(t), directory = path.join(root, ".opencode", "skills", "legacy"); await fs.mkdir(directory, { recursive: true });
   const content = '---\nname: legacy\ndescription: manual skill\n---\n# User skill\n';

@@ -5,8 +5,10 @@ import { digest, matchesSession } from "../../tasks.js";
 import { resolveStorageLayout } from "../../storage-layout.js";
 import { readPortableConfig, readSafeFile, sha256 } from "../../portable/install.js";
 import { SkillStore } from "../../skills.js";
+import { hasReuseTrust } from "../../team-skills.js";
 import { sqliteBusy } from "../../sqlite.js";
 import { abortable } from "../../operation-context.js";
+import { openCodeVersionPolicy, V2_VERSION_RANGE } from "./version-policy.js";
 /** Recognize exact, unchanged native exports without taking ownership of user files. */
 export async function resolveManagedSkillAliases(root, skills) {
     if (resolveStorageLayout(root).kind !== "portable")
@@ -18,7 +20,7 @@ export async function resolveManagedSkillAliases(root, skills) {
         const manifest = JSON.parse(text);
         if (manifest.schemaVersion !== 1 || manifest.host !== "opencode" || !manifest.skills || typeof manifest.skills !== "object" || Array.isArray(manifest.skills))
             return skills;
-        const managed = (await new SkillStore(root).list()).filter(skill => skill.ownership === "managed" && !skill.archived);
+        const managed = (await new SkillStore(root).list()).filter(skill => hasReuseTrust(skill) && !skill.archived);
         const aliases = new Map();
         for (const [id, record] of Object.entries(manifest.skills)) {
             if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || !record || typeof record !== "object")
@@ -46,16 +48,14 @@ export async function resolveManagedSkillAliases(root, skills) {
 /** Guard the experimental API contract before starting background work. */
 export function detectCapabilities(ctx) {
     const hostVersion = typeof ctx.app?.version === "string" ? ctx.app.version : undefined;
-    const version = hostVersion && /^v?(\d+)\.(\d+)\.(\d+)(?:\+[^\s]+)?$/.exec(hostVersion);
     const missing = [
         ["session.get", ctx.session?.get], ["session.context", ctx.session?.context],
         ["experimental.generate.text", ctx.experimental?.generate?.text],
         ["skill.list", ctx.skill?.list], ["skill.reload", ctx.skill?.reload],
         ["event.subscribe", ctx.event?.subscribe], ["tool.transform", ctx.tool?.transform],
     ].filter(([, value]) => typeof value !== "function").map(([name]) => String(name));
-    const minor = version ? Number(version[2]) : 0;
-    if (!version || Number(version[1]) !== 2 || minor < 2 || minor > 4 || (minor === 2 && Number(version[3]) < 7)) {
-        missing.push("host.version: requires >=2.2.7 <2.5.0");
+    if (!openCodeVersionPolicy(2, hostVersion).inRange) {
+        missing.push(`host.version: requires ${V2_VERSION_RANGE}`);
     }
     return { hostVersion, supported: missing.length === 0, missing };
 }

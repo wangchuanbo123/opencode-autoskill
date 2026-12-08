@@ -68,7 +68,11 @@ export async function setupV1Adapter(input: PluginInput, options: Record<string,
   const settings = readOptions(effective);
   const lifetime = new AbortController();
   const signalFor = (signal?: AbortSignal) => signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
-  const session = input.client.session;
+  const session = input.client?.session;
+  const reuseMissing = typeof session?.get === "function" ? [] : ["session.get"];
+  const reviewMissing = [...reuseMissing, ...(typeof session?.messages === "function" ? [] : ["session.messages"]),
+    ...(backend.reasonCode ? [backend.reasonCode] : [])];
+  const canReview = reviewMissing.length === 0;
   const readSession = async (id: string, signal: AbortSignal) =>
     (await session.get({ path: { id }, query: { directory: root }, signal, throwOnError: true })).data;
   const scope = async (id: string, signal: AbortSignal) => {
@@ -78,10 +82,10 @@ export async function setupV1Adapter(input: PluginInput, options: Record<string,
   };
   const port: EnginePort = {
     root, compatibilityHostId: "opencode", ...(portable ? { hostId: "opencode", workspaceId: root } : {}),
-    options: effective, backgroundWorker: backend.available,
-    capabilities: { hostVersion: "v1", supported: backend.available, missing: backend.available ? [] : [backend.reasonCode!] },
-    reuseCapabilities: { hostVersion: "v1", supported: true, missing: [] },
-    hostCapabilities: ["opencode.v1.session.get", "opencode.v1.session.messages", "opencode.v1.chat.message"],
+    options: effective, backgroundWorker: canReview,
+    capabilities: { hostVersion: "v1", supported: canReview, missing: reviewMissing },
+    reuseCapabilities: { hostVersion: "v1", supported: !reuseMissing.length, missing: reuseMissing },
+    hostCapabilities: ["opencode.v1.chat.message", ...["session.get", "session.messages"].filter(method => !reviewMissing.includes(method)).map(method => `opencode.v1.${method}`)],
     async snapshot(id, _terminal, signal) {
       const used = signalFor(signal);
       const [info, records] = await Promise.all([readSession(id, used),
@@ -94,7 +98,7 @@ export async function setupV1Adapter(input: PluginInput, options: Record<string,
     log(level, message) { console[level](`[opencode-autoskill] ${message}`); },
   };
   const engine = createEngine(port);
-  const reuse = settings.enabled && settings.reuseEnabled && engine.prepareReuse && engine.reuseContext;
+  const reuse = settings.enabled && settings.reuseEnabled && !reuseMissing.length && engine.prepareReuse && engine.reuseContext;
   const activeContexts = new Set<string>();
   const json = (value: unknown) => JSON.stringify(value, null, 2);
   const tools: NonNullable<Hooks["tool"]> = {
@@ -102,7 +106,7 @@ export async function setupV1Adapter(input: PluginInput, options: Record<string,
       async execute(_args, ctx) { return json(await abortable(signalFor(ctx.abort), () => engine.status())); } },
     autoskill_review: { description: "Review completed tasks. A dry run creates a draft. Force bypasses only the complexity threshold.",
       args: { force: z.boolean().optional(), dryRun: z.boolean().optional() }, async execute(args, ctx) {
-        if (!backend.available) return json({ status: "unavailable", reasonCode: backend.reasonCode });
+        if (!canReview) return json({ status: "unavailable", reasonCode: backend.reasonCode ?? "host_api_unavailable" });
         return json(await engine.review(ctx.sessionID, args.force === true, signalFor(ctx.abort), args.dryRun === true));
       } },
   };
@@ -144,7 +148,7 @@ export async function setupV1Adapter(input: PluginInput, options: Record<string,
         if (event.properties.directory === input.directory) await dispose();
         return;
       }
-      if (!settings.enabled || !backend.available || lifetime.signal.aborted) return;
+      if (!settings.enabled || !canReview || lifetime.signal.aborted) return;
       if (event.type === "session.idle") engine.schedule(event.properties.sessionID, "idle");
       if (event.type === "session.error" && event.properties.sessionID)
         engine.schedule(event.properties.sessionID, event.properties.error?.name === "MessageAbortedError" ? "interrupted" : "failure");

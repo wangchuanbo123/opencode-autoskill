@@ -80,6 +80,8 @@ v1 用户如需自动提炼，请编辑 `plugin` 安装项中的选项，填写 
 
 重新加载 OpenCode，在宿主中调用 `autoskill_status` 可查看复盘和复用能力。以下命令可查看项目状态和已保存的技能。
 
+`doctor` 分别显示安装配置、版本兼容范围、该版本的实机测试记录和宿主已报告的能力。首次安装后，若配置有效且 v2 版本在兼容范围内，按 `nextAction` 启动 OpenCode 并运行一个任务，即可检查宿主接口。
+
 ```powershell
 node bin/autoskill.mjs status --runtime --project D:\your-project
 node bin/autoskill.mjs skills list --project D:\your-project
@@ -100,7 +102,7 @@ node D:\plugins\autoskill-host\node_modules\opencode-autoskill\bin\autoskill.mjs
 
 ```text
 新用户任务开始
-  → 从当前项目检索仍由插件管理的技能
+  → 检索当前项目中本机管理或团队成员已在本机确认的技能
   → 检查内容哈希、适用前提、技术栈、版本、时效和反馈
   → 排序、去重，保留最多 5 个候选摘要
   → 对高相关且前提明确的候选，自动加载最多 2 个完整技能
@@ -110,6 +112,8 @@ node D:\plugins\autoskill-host\node_modules\opencode-autoskill\bin\autoskill.mjs
 ```
 
 每个新任务都会尝试本地检索，不另开一次模型请求进行匹配。按用户消息 ID 关联候选和本次加载，防止把上一个任务的匹配结果套用到新的请求。任务没有相关技能时照常执行；检索失败或超时不会阻止主任务。
+
+检索元数据缓存在项目私有运行目录的 `skill-index.sqlite`。首次检索建立索引，之后按文件和授权记录的变化更新。构建任务上下文时再次核验所选正文和使用权限。可运行 `npm run smoke:scale`，在 100 个技能、100 次独立 CLI 启动下检查匹配、空结果与 P95 耗时。
 
 OpenCode v2 复用失败日志提供 `hook` 阶段、固定 `reason` 类别和 `elapsedMs` 耗时，帮助区分超时、锁竞争和文件访问问题；日志不包含异常原文、任务文字或文件路径。
 
@@ -137,7 +141,20 @@ v1 通过 `chat.message` 为新任务检索技能，通过 `experimental.chat.me
 
 插件不会在加载时直接运行 Skill 中的命令。完整加载只证明内容已提供给模型；模型是否实际采用、方法是否造成任务成功，需要结合使用报告、执行证据及用户反馈判断。主模型仍可因新的事实发现技能不适用，并说明原因。
 
-当前自动复用只针对**内容哈希与私有来源一致的插件生成技能**。已有手写、外部和人工修改的技能保留其原生发现方式；插件不改写这些正文，也不把它们纳入自动管理。若需要重新接管人工修改后的技能，先检查正文再显式 `skills adopt`。
+自动检索覆盖本机来源校验通过的技能，以及你已确认的团队只读技能。手写、外部和人工修改的技能保留宿主原生发现方式。若希望交由插件自动更新，可在审阅正文后显式执行 `skills adopt`。
+
+### 把技能分享给另一份 Git 工作副本
+
+在装有 AutoSkill 的项目中，作者运行 `autoskill skills share <id>`，将技能正文和生成的 `.autoskill/team-skills.json` 一起提交。清单记录技能 ID、库内相对路径、版本和正文哈希。来源证据保存在作者本地。
+
+同事检出项目后，在项目根目录执行以下命令：
+
+```sh
+autoskill skills trust --dry-run
+autoskill skills trust <id>
+```
+
+预览要授权的条目，并核对对应的 `SKILL.md`。去掉 `<id>` 可以一次确认清单中的技能。此后，相关任务即可只读复用已确认的版本，Git 工作区保持干净。如果某项正文或清单版本变化，只需重新核对并确认该项。`autoskill skills untrust <id>` 撤销本机授权。从源码运行时，可用 `node /插件所在目录/bin/autoskill.mjs` 代替 `autoskill`。
 
 ### 反馈与治理
 

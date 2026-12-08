@@ -10,6 +10,11 @@ export interface RetrievalSkill extends ExistingSkill {
     tags?: string[];
     conflictGroup?: string;
     supersedes?: string[];
+    /** Derived from an exact body revision for the configured sensitive patterns. */
+    routing?: {
+        procedureHash: string;
+        exclusionReasons: string[];
+    };
 }
 export interface ReuseEnvironment {
     technologies?: string[];
@@ -49,6 +54,8 @@ export interface ReuseSelection {
     scanned: number;
     duplicateGroups: string[][];
 }
+/** Catalog rows contain routing inputs only. The actual body is read when offered to the host. */
+export declare function routingMetadata<T extends RetrievalSkill>(skill: T, sensitivePatterns: string[]): T & RetrievalSkill;
 /** Keep task admission and later retrieval tools aligned with the user's opt-out. */
 export declare function isReuseOptOut(task: string): boolean;
 /** Local routing and bounded summaries. Scores do not prove semantic suitability. */

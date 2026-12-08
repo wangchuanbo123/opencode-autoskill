@@ -10,7 +10,9 @@ export declare class PortableRuntime {
     readonly host: HostId;
     readonly config: Awaited<ReturnType<typeof readPortableConfig>>;
     readonly events: EventStore;
-    readonly engine: AutoSkillEngine;
+    private engineInstance?;
+    private readonly port;
+    get engine(): AutoSkillEngine;
     readonly skills: SkillStore;
     readonly backend: ReturnType<typeof reviewerStatus>;
     private constructor();

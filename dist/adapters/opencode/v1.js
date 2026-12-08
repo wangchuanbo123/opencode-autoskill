@@ -61,7 +61,11 @@ export async function setupV1Adapter(input, options = {}, createEngine = port =>
     const settings = readOptions(effective);
     const lifetime = new AbortController();
     const signalFor = (signal) => signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
-    const session = input.client.session;
+    const session = input.client?.session;
+    const reuseMissing = typeof session?.get === "function" ? [] : ["session.get"];
+    const reviewMissing = [...reuseMissing, ...(typeof session?.messages === "function" ? [] : ["session.messages"]),
+        ...(backend.reasonCode ? [backend.reasonCode] : [])];
+    const canReview = reviewMissing.length === 0;
     const readSession = async (id, signal) => (await session.get({ path: { id }, query: { directory: root }, signal, throwOnError: true })).data;
     const scope = async (id, signal) => {
         if (matchesSession(id, settings.excludeSessions))
@@ -71,10 +75,10 @@ export async function setupV1Adapter(input, options = {}, createEngine = port =>
     };
     const port = {
         root, compatibilityHostId: "opencode", ...(portable ? { hostId: "opencode", workspaceId: root } : {}),
-        options: effective, backgroundWorker: backend.available,
-        capabilities: { hostVersion: "v1", supported: backend.available, missing: backend.available ? [] : [backend.reasonCode] },
-        reuseCapabilities: { hostVersion: "v1", supported: true, missing: [] },
-        hostCapabilities: ["opencode.v1.session.get", "opencode.v1.session.messages", "opencode.v1.chat.message"],
+        options: effective, backgroundWorker: canReview,
+        capabilities: { hostVersion: "v1", supported: canReview, missing: reviewMissing },
+        reuseCapabilities: { hostVersion: "v1", supported: !reuseMissing.length, missing: reuseMissing },
+        hostCapabilities: ["opencode.v1.chat.message", ...["session.get", "session.messages"].filter(method => !reviewMissing.includes(method)).map(method => `opencode.v1.${method}`)],
         async snapshot(id, _terminal, signal) {
             const used = signalFor(signal);
             const [info, records] = await Promise.all([readSession(id, used),
@@ -87,7 +91,7 @@ export async function setupV1Adapter(input, options = {}, createEngine = port =>
         log(level, message) { console[level](`[opencode-autoskill] ${message}`); },
     };
     const engine = createEngine(port);
-    const reuse = settings.enabled && settings.reuseEnabled && engine.prepareReuse && engine.reuseContext;
+    const reuse = settings.enabled && settings.reuseEnabled && !reuseMissing.length && engine.prepareReuse && engine.reuseContext;
     const activeContexts = new Set();
     const json = (value) => JSON.stringify(value, null, 2);
     const tools = {
@@ -95,8 +99,8 @@ export async function setupV1Adapter(input, options = {}, createEngine = port =>
             async execute(_args, ctx) { return json(await abortable(signalFor(ctx.abort), () => engine.status())); } },
         autoskill_review: { description: "Review completed tasks. A dry run creates a draft. Force bypasses only the complexity threshold.",
             args: { force: z.boolean().optional(), dryRun: z.boolean().optional() }, async execute(args, ctx) {
-                if (!backend.available)
-                    return json({ status: "unavailable", reasonCode: backend.reasonCode });
+                if (!canReview)
+                    return json({ status: "unavailable", reasonCode: backend.reasonCode ?? "host_api_unavailable" });
                 return json(await engine.review(ctx.sessionID, args.force === true, signalFor(ctx.abort), args.dryRun === true));
             } },
     };
@@ -149,7 +153,7 @@ export async function setupV1Adapter(input, options = {}, createEngine = port =>
                     await dispose();
                 return;
             }
-            if (!settings.enabled || !backend.available || lifetime.signal.aborted)
+            if (!settings.enabled || !canReview || lifetime.signal.aborted)
                 return;
             if (event.type === "session.idle")
                 engine.schedule(event.properties.sessionID, "idle");

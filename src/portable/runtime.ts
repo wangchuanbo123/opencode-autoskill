@@ -22,7 +22,9 @@ export const HOOK_DEADLINE_MS = 2_000;
 
 export class PortableRuntime {
   readonly events: EventStore;
-  readonly engine: AutoSkillEngine;
+  private engineInstance?: AutoSkillEngine;
+  private readonly port: EnginePort;
+  get engine(): AutoSkillEngine { return this.engineInstance ??= new AutoSkillEngine(this.port); }
   readonly skills: SkillStore;
   readonly backend: ReturnType<typeof reviewerStatus>;
   private constructor(readonly root: string, readonly host: HostId, readonly config: Awaited<ReturnType<typeof readPortableConfig>>, background: boolean, automaticReuse: boolean) {
@@ -30,7 +32,8 @@ export class PortableRuntime {
       ...(!automaticReuse ? { reuseAutoLoadLimit: 0 } : {}) });
     this.events = new EventStore(root, options); this.skills = new SkillStore(root);
     this.backend = reviewerStatus(config.reviewer);
-    const port: EnginePort = { root, hostId: host, workspaceId: this.events.workspaceId, hostCapabilities: config.adapters[host]?.capabilities ?? [],
+    this.port = { root, hostId: host, workspaceId: this.events.workspaceId, hostCapabilities: config.adapters[host]?.capabilities ?? [],
+      nativeReuseCatalog: false,
       backgroundWorker: background && this.backend.available, options: { ...options, ...(config.reviewer ? { model: { providerID: "autoskill-reviewer", id: config.reviewer.model } } : {}) },
       capabilities: { supported: true, hostVersion: "portable-events-v1", missing: [] },
       reuseCapabilities: { supported: true, hostVersion: "portable-events-v1", missing: [] },
@@ -38,7 +41,9 @@ export class PortableRuntime {
       generate: (input) => generateReview(config.reviewer, input),
       listSkills: async () => this.skills.list(), reloadSkills: async () => {},
       log: (level, message) => { if (level !== "info") process.stderr.write(`[AutoSkill ${level}] ${redact(message, root)}\n`); } };
-    this.engine = new AutoSkillEngine(port);
+    // Most tool hooks only append evidence. Open review/reuse state on demand in
+    // those short-lived processes; workers and long-lived clients still recover at startup.
+    if (!automaticReuse || background) this.engineInstance = new AutoSkillEngine(this.port);
   }
   static async open(root: string, host: HostId, options: { background?: boolean; automaticReuse?: boolean } = {}): Promise<PortableRuntime> {
     checkOperation();
@@ -131,7 +136,7 @@ export class PortableRuntime {
       contextGuarantee: this.host === "generic" ? "tools-only" : capabilitiesFor(this.host).promptContextInjection ? "task-hook" : "after-tool-or-model-selected",
       adapterVerification: "capabilities-declared; consult doctor and the tested version matrix" };
   }
-  async close(): Promise<void> { await this.engine.dispose(); await this.events.close(); }
+  async close(): Promise<void> { await this.engineInstance?.dispose(); await this.events.close(); }
 }
 
 export async function readStdinJson(maxBytes = 1_048_576): Promise<unknown> {

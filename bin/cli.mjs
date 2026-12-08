@@ -8,9 +8,8 @@ import { parse, parseTree, findNodeAtLocation, createScanner, SyntaxKind, modify
 
 const ownPackage = fileURLToPath(new URL("../", import.meta.url));
 const ID = "opencode-autoskill";
-const TESTED_VERSIONS = { 1: ["1.18.29", "1.19.6"], 2: ["2.2.7", "2.3.2", "2.4.2"] };
 const CONFIG_COMMANDS = new Set(["install", "uninstall", "enable", "disable"]);
-const SKILL_COMMANDS = new Set(["list", "inspect", "pin", "unpin", "archive", "rollback", "restore", "adopt", "feedback", "prune"]);
+const SKILL_COMMANDS = new Set(["list", "inspect", "pin", "unpin", "archive", "rollback", "restore", "adopt", "feedback", "prune", "share", "trust", "untrust"]);
 const DRAFT_COMMANDS = new Set(["list", "inspect", "publish", "discard"]);
 const help = `OpenCode AutoSkill — 自动经验提炼插件
 
@@ -22,6 +21,7 @@ const help = `OpenCode AutoSkill — 自动经验提炼插件
   opencode-autoskill clean [--older-than 30] [--dry-run] [--project <目录>]
   opencode-autoskill skills list|inspect [<id>] [--project <目录>]
   opencode-autoskill skills pin|unpin|archive|adopt <id> [--dry-run]
+  opencode-autoskill skills share|trust|untrust [id] [--dry-run] [--project <目录>]
   opencode-autoskill skills rollback <id> [--version <版本>] [--dry-run]
   opencode-autoskill skills feedback <id> --outcome success|failure [--notes <说明>]
   opencode-autoskill skills prune [--keep 50] [--older-than <天数>] [--dry-run]
@@ -316,7 +316,7 @@ function summarizeRuntime(state) {
   return { status: "available", version: state.version ?? state.schemaVersion, day: state.day,
     reviews: state.reviews, budget: state.budget ?? { day: state.day, reviews: state.reviews, estimatedInputTokens: state.inputTokens ?? 0 },
     lastEventAt: state.lastEventAt ?? state.lastSeenAt, lastRecoveryAt: state.lastRecoveryAt,
-    capabilities: state.capabilities ?? null, reuseCapabilities: state.reuseCapabilities ?? null, lastDecision, metrics: state.metrics ?? {}, queue: counts,
+    capabilities: state.capabilities ?? null, reuseCapabilities: state.reuseCapabilities ?? null, openCodeCapabilities: state.openCodeCapabilities, lastDecision, metrics: state.metrics ?? {}, queue: counts,
     jobs: jobs.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0)).slice(0, 30).map(job => ({ id: job.id, sessionId: job.sessionId, hostId: job.hostId, workspaceId: job.workspaceId, status: job.status, attempts: job.attempts,
       nextRunAt: job.nextRunAt, reasonCode: job.reasonCode ?? job.result?.reasonCode, reason: job.reason ?? job.result?.reason ?? job.lastResult?.reason,
       preScreen: job.preScreen ? { eligible: job.preScreen.eligible, version: job.preScreen.version, score: job.preScreen.score,
@@ -411,6 +411,29 @@ async function moduleProbe(packageDir, major) {
   catch { return { loaded: false, validDefinition: false, error: result.error?.code ?? "MODULE_LOAD_FAILED" }; }
 }
 
+// A shared project's last runtime record can come from another host or a previous OpenCode version.
+function observedNativeCapability(record, major, version) {
+  if (!version || typeof record?.supported !== "boolean" || typeof record.hostVersion !== "string" || !Array.isArray(record.missing)) return null;
+  const matches = major === 1 ? version.startsWith("1.") && record.hostVersion === "v1"
+    : record.hostVersion?.replace(/^v/, "") === version;
+  return matches ? record : null;
+}
+
+function nativeDiagnosis({ ready, installed, versionPolicy, enabled, expected }) {
+  if (!ready) return ["configuration-error", installed ? "检查插件路径、模块入口、Node 版本和配置选项，修正报告中的异常后重新运行 doctor。" : "先将 AutoSkill 安装到此项目，再运行 doctor。"];
+  if (versionPolicy.inRange === null) return ["version-unavailable", "检查 OpenCode CLI 路径，或用 --opencode 指定实际可执行文件后重新运行 doctor。"];
+  if (!versionPolicy.inRange) return ["unsupported-version", `当前安装的适配器支持 ${versionPolicy.range}，请检查 CLI 版本与插件配置格式。`];
+  if (!enabled) return ["disabled", "AutoSkill 已停用。需要使用时运行 enable 后重新启动 OpenCode。"];
+  if (!expected.length) return ["features-disabled", "请启用技能复用或配置 v1 复盘模型，然后重新启动 OpenCode。"];
+  const failed = expected.filter(record => record?.supported === false);
+  if (failed.length) {
+    const missing = [...new Set(failed.flatMap(record => record.missing))];
+    return ["missing-capabilities", `宿主报告缺少 ${missing.join("、") || "必要接口"}，请检查 OpenCode 安装及对应接口后重新启动。`];
+  }
+  if (expected.some(record => !record)) return ["awaiting-host", "启动 OpenCode 并在此项目运行一次任务，然后重新运行 doctor 核对宿主接口。"];
+  return ["ready", "可在 OpenCode 中调用 autoskill_status 查看复盘与复用状态。"];
+}
+
 async function otherScope(target, options) {
   if (options.global) return { inspected: false, reason: "Project is not selected in global scope." };
   const directory = globalConfigRoot();
@@ -430,6 +453,11 @@ async function otherScope(target, options) {
 async function skillCommand(root, positional, options) {
   const [command = "list", id, extra] = positional;
   if (positional.length > 3) throw new Error("技能命令参数过多。");
+  if (["share", "trust", "untrust"].includes(command)) {
+    if (extra) throw new Error(`skills ${command} 最多接受一个技能 ID。`);
+    const { teamSkillCommand } = await loadBuilt("team-skill-commands.js");
+    return teamSkillCommand(root, command, id, !!options["dry-run"]);
+  }
   const { SkillStore } = await loadBuilt("skills.js");
   const store = new SkillStore(root);
   if (command === "list") {
@@ -523,19 +551,18 @@ export async function runCli(args, io = { out: console.log, error: console.error
     return 0;
   }
   if (command === "doctor") {
-    const testedVersions = TESTED_VERSIONS[major];
-    const supported = testedVersions.includes(version);
+    const { openCodeVersionPolicy } = await loadBuilt("adapters/opencode/version-policy.js");
+    const versionPolicy = openCodeVersionPolicy(major, version);
     const built = await regular(path.join(target.packageDir, "dist", "index.js"));
     const probe = built ? await moduleProbe(target.packageDir, major) : { loaded: false, validDefinition: false };
     const ownOptions = optionsOf(plugins[matches[0]]);
     let effectiveOptions; let optionsError; let reviewer;
     try {
       const { reviewer: localReviewer, ...coreOptions } = ownOptions;
-      if (major === 1) {
-        const shared = await (await loadBuilt("portable/install.js")).readPortableConfig(target.root);
-        reviewer = (await loadBuilt("portable/reviewer.js")).reviewerStatus(localReviewer ?? shared.reviewer);
-      }
-      effectiveOptions = (await loadBuilt("config.js")).readOptions(major === 1 ? coreOptions : ownOptions);
+      const shared = await (await loadBuilt("portable/install.js")).readPortableConfig(target.root);
+      if (major === 1) reviewer = (await loadBuilt("portable/reviewer.js")).reviewerStatus(localReviewer ?? shared.reviewer);
+      effectiveOptions = (await loadBuilt("config.js")).readOptions({ ...shared.options, agentPolicy: shared.agentPolicy,
+        ...(major === 1 ? coreOptions : ownOptions), ...(shared.adapters.opencode?.enabled === false ? { enabled: false } : {}) });
       effectiveOptions.sensitivePatterns = effectiveOptions.sensitivePatterns.map(() => "[configured fragment]");
     }
     catch (error) { optionsError = error.message; }
@@ -549,14 +576,21 @@ export async function runCli(args, io = { out: console.log, error: console.error
     const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
     const nodeSupported = nodeMajor > 22 || nodeMajor === 22 && nodeMinor >= 18;
     const configuredReferenceBroken = matches.some(index => brokenLocalReferences.includes(referenceOf(plugins[index])));
-    const ready = !!matches.length && matches.length === 1 && built && supported && nodeSupported && probe.validDefinition && !optionsError && !configuredReferenceBroken;
-    io.out(JSON.stringify({ config: target.configPath, scope: target.scope, installed: !!matches.length, enabled, matchingEntries: matches.length,
-      built, module: probe, opencodeMajor: major, opencodeVersion: version ?? "unavailable", testedVersion: supported ? version : testedVersions[0], testedVersions, supported, reviewer,
+    const ready = matches.length === 1 && built && nodeSupported && probe.validDefinition && !optionsError && !configuredReferenceBroken;
+    const active = enabled && effectiveOptions?.enabled !== false;
+    const review = observedNativeCapability(runtime.capabilities, major, version) ?? observedNativeCapability(runtime.openCodeCapabilities?.review, major, version);
+    const reuse = observedNativeCapability(runtime.reuseCapabilities, major, version) ?? observedNativeCapability(runtime.openCodeCapabilities?.reuse, major, version);
+    const reuseEnabled = effectiveOptions?.reuseEnabled !== false;
+    // v1 without an independent reviewer supports reuse alone.
+    const reviewExpected = major === 2 || reviewer?.available === true;
+    const expected = [...(reviewExpected ? [review] : []), ...(reuseEnabled ? [reuse] : [])];
+    const [diagnosis, nextAction] = nativeDiagnosis({ ready, installed: matches.length > 0, versionPolicy, enabled: active, expected });
+    io.out(JSON.stringify({ config: target.configPath, scope: target.scope, installed: !!matches.length, enabled: active, matchingEntries: matches.length,
+      built, module: probe, opencodeMajor: major, opencodeVersion: version ?? "unavailable", versionPolicy, testedVersion: versionPolicy.tested ? version : null, testedVersions: versionPolicy.testedVersions, supported: versionPolicy.inRange === true, reviewer,
       nodeVersion: process.versions.node, nodeSupported, configurationReady: ready,
-      hostActivation: runtime.capabilities ? "observed" : "not-observed", capabilities: runtime.capabilities ?? null,
-      effectiveOptions, optionsError, brokenLocalReferences, otherScope: await otherScope(target, options), runtime,
-      note: supported ? "已检测到已测试 CLI 版本。模块导入不等同于宿主激活；能力状态以实际运行记录为准。" : "当前 CLI 未匹配已测试版本；不会仅凭主版本号认定兼容。" }, null, 2));
-    return ready && (runtime.capabilities?.supported !== false || major === 1 && runtime.reuseCapabilities?.supported === true) ? 0 : 1;
+      hostActivation: review || reuse ? "observed" : "not-observed", capabilities: review, reuseCapabilities: reuse,
+      effectiveOptions, optionsError, brokenLocalReferences, otherScope: await otherScope(target, options), runtime, diagnosis, nextAction }, null, 2));
+    return ["ready", "awaiting-host", "disabled", "features-disabled"].includes(diagnosis) ? 0 : 1;
   }
   if (!CONFIG_COMMANDS.has(command)) throw new Error(`未知命令：${command}`);
   let after = config.text;

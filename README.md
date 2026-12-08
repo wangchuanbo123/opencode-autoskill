@@ -78,6 +78,8 @@ For v1 automatic distillation, edit the options object in the installed `plugin`
 
 Reload OpenCode and keep the built package directory available. Call `autoskill_status` in the host to inspect review and reuse capabilities.
 
+`doctor` reports installation validity, the compatible version range, tested versions, and capabilities observed in the host. On first use with a compatible v2 version, follow `nextAction` to start OpenCode and run a task so the adapter can check the host interfaces.
+
 The remaining examples use PowerShell paths such as `D:\your-project`. Substitute your own paths. To inspect results:
 
 ```powershell
@@ -102,7 +104,7 @@ When its executable is on your `PATH`, `opencode-autoskill` can replace `node bi
 
 ```text
 A new user task starts
-  → Retrieve skills still managed by the plugin in this project
+  → Retrieve locally managed skills and approved read-only team skills
   → Check hashes, prerequisites, stack, versions, age and feedback
   → Rank and deduplicate up to 5 candidate summaries
   → Automatically load up to 2 highly relevant skills with known prerequisites
@@ -135,11 +137,26 @@ Duplicate methods produce one candidate. Similar topics with conflicting methods
 
 ### Loading and actual use
 
+The first search builds `skill-index.sqlite` in the project's private runtime directory. Later searches update entries as their files or approvals change. Context loading rechecks each selected body and its current permissions. Run `npm run smoke:scale` to check matching and unrelated prompts in 100 fresh CLI processes against 100 skills and measure P95 latency.
+
 For a highly relevant skill with clear prerequisites, the plugin supplies the full body as reference context and asks the model to prefer it. Current user instructions, project constraints and permissions still apply. An explicit request not to use skills disables automatic reuse; exclusions for a particular topic affect only that topic.
 
 Loading a skill does not execute its commands. A complete load proves only that the content was supplied to the model. Actual adoption and whether the method contributed to success require usage reports, execution evidence and user feedback. New facts may still make a skill unsuitable; the main model should explain that decision.
 
-Automatic reuse currently covers only **plugin-generated skills whose content hashes match their private provenance records**. Handwritten, external and manually edited skills retain native discovery. The plugin neither rewrites those bodies nor manages them automatically. To return a manually edited skill to plugin management, inspect it first and explicitly run `skills adopt`.
+Automatic retrieval covers skills that match their local provenance and team skills you have approved for read-only reuse. Handwritten, external and manually edited skills retain native discovery. To allow the plugin to update such a skill, inspect its body and explicitly run `skills adopt`.
+
+### Share skills with another Git checkout
+
+In the project, run `autoskill skills share <id>` and commit the skill's Markdown together with the generated `.autoskill/team-skills.json`. The manifest contains the ID, library-relative path, version and content hash. Source evidence stays on the author's machine.
+
+After checking out the project, teammates can preview the entries, inspect the corresponding Markdown, and approve one skill or the entire list from the project root.
+
+```sh
+autoskill skills trust --dry-run
+autoskill skills trust <id>
+```
+
+Omit the ID to approve all matching entries. Approval allows read-only reuse and leaves the Git working tree clean. A changed body or manifest revision requires fresh approval for that skill. Use `autoskill skills untrust <id>` to revoke local approval. When running from source, replace `autoskill` with `node /path/to/plugin/bin/autoskill.mjs`.
 
 ### Feedback and governance
 

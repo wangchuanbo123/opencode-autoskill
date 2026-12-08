@@ -21,7 +21,9 @@ export class PortableRuntime {
     host;
     config;
     events;
-    engine;
+    engineInstance;
+    port;
+    get engine() { return this.engineInstance ??= new AutoSkillEngine(this.port); }
     skills;
     backend;
     constructor(root, host, config, background, automaticReuse) {
@@ -33,7 +35,8 @@ export class PortableRuntime {
         this.events = new EventStore(root, options);
         this.skills = new SkillStore(root);
         this.backend = reviewerStatus(config.reviewer);
-        const port = { root, hostId: host, workspaceId: this.events.workspaceId, hostCapabilities: config.adapters[host]?.capabilities ?? [],
+        this.port = { root, hostId: host, workspaceId: this.events.workspaceId, hostCapabilities: config.adapters[host]?.capabilities ?? [],
+            nativeReuseCatalog: false,
             backgroundWorker: background && this.backend.available, options: { ...options, ...(config.reviewer ? { model: { providerID: "autoskill-reviewer", id: config.reviewer.model } } : {}) },
             capabilities: { supported: true, hostVersion: "portable-events-v1", missing: [] },
             reuseCapabilities: { supported: true, hostVersion: "portable-events-v1", missing: [] },
@@ -43,7 +46,10 @@ export class PortableRuntime {
             listSkills: async () => this.skills.list(), reloadSkills: async () => { },
             log: (level, message) => { if (level !== "info")
                 process.stderr.write(`[AutoSkill ${level}] ${redact(message, root)}\n`); } };
-        this.engine = new AutoSkillEngine(port);
+        // Most tool hooks only append evidence. Open review/reuse state on demand in
+        // those short-lived processes; workers and long-lived clients still recover at startup.
+        if (!automaticReuse || background)
+            this.engineInstance = new AutoSkillEngine(this.port);
     }
     static async open(root, host, options = {}) {
         checkOperation();
@@ -164,7 +170,7 @@ export class PortableRuntime {
             contextGuarantee: this.host === "generic" ? "tools-only" : capabilitiesFor(this.host).promptContextInjection ? "task-hook" : "after-tool-or-model-selected",
             adapterVerification: "capabilities-declared; consult doctor and the tested version matrix" };
     }
-    async close() { await this.engine.dispose(); await this.events.close(); }
+    async close() { await this.engineInstance?.dispose(); await this.events.close(); }
 }
 export async function readStdinJson(maxBytes = 1_048_576) {
     const signal = operationSignal();

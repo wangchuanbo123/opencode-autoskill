@@ -75,11 +75,17 @@ export class AutoSkillEngine {
             this.drafts = new DraftStore(this.root);
             this.reuse = new ReuseEngine(this.root, this.options, this.port);
             const recovery = await this.queue.recover();
-            await this.store.list();
+            // Native hosts discover skills during startup. Portable commands recover any
+            // pending skill writes when actually reading the catalog or reconciling a job.
+            if (this.port.nativeReuseCatalog !== false)
+                await this.store.list();
             await this.reconcile(recovery.publications);
             await this.queue.transaction((state) => {
                 state.capabilities = this.port.capabilities ?? { supported: true, missing: [], hostVersion: "not-reported" };
                 state.reuseCapabilities = this.port.reuseCapabilities ?? { supported: true, missing: [], hostVersion: "not-reported" };
+                if (this.port.compatibilityHostId === "opencode") {
+                    state.openCodeCapabilities = { review: state.capabilities, reuse: state.reuseCapabilities };
+                }
                 state.lastRecoveryAt = Date.now();
             });
             this.wake(250);

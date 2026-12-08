@@ -31,6 +31,7 @@
     "scripts/smoke-v1.mjs",
     "scripts/reuse-smoke.mjs",
     "scripts/portable-smoke.mjs",
+    "scripts/scale-smoke.mjs",
     "scripts/evaluate.mjs",
     "scripts/package-check.mjs",
     "evaluation",
@@ -47,6 +48,7 @@
     "smoke:v1": "node scripts/smoke-v1.mjs",
     "smoke:reuse": "node scripts/reuse-smoke.mjs",
     "smoke:portable": "node scripts/portable-smoke.mjs",
+    "smoke:scale": "node scripts/scale-smoke.mjs",
     "evaluate": "node scripts/evaluate.mjs",
     "package-check": "node scripts/package-check.mjs",
     "prepack": "npm run build"

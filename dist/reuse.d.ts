@@ -26,7 +26,7 @@ export declare class ReuseEngine {
     private latest;
     private active;
     private registryHash?;
-    private catalogSkills;
+    private lastSnapshot?;
     private compatibilityExcluded;
     private lastScreen?;
     constructor(root: string, options: AutoSkillOptions, port: EnginePort);
@@ -35,10 +35,11 @@ export declare class ReuseEngine {
     private key;
     private remember;
     private policy;
-    private skills;
+    private snapshot;
     prepare(request: ReuseRequest): Promise<void>;
     private restore;
-    private valid;
+    private readCandidates;
+    private screen;
     context(sessionId: string, signal?: AbortSignal, messageId?: string, queryHash?: string, originalText?: string): Promise<ReuseContext | undefined>;
     load(input: {
         sessionId: string;

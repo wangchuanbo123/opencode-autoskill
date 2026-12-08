@@ -1,9 +1,10 @@
 import type { ExistingSkill, ReviewDecision, ReviewProvenance } from "./types.js";
+import { readTeamTrust } from "./team-skills.js";
 export interface StoredSkill extends ExistingSkill {
     title: string;
     sha256: string;
     generatedHash?: string;
-    ownership: "managed" | "user-modified" | "unmanaged";
+    ownership: NonNullable<ExistingSkill["ownership"]>;
     pinned: boolean;
     archived: boolean;
     version?: string;
@@ -20,6 +21,14 @@ export interface SaveOptions {
     maxManagedSkills?: number;
     beforeCommit?: () => Promise<void>;
 }
+export interface SkillFile {
+    id: string;
+    path: string;
+    archived: boolean;
+    stamp: string;
+}
+/** Keep directory I/O bounded even when a project configures thousands of skills. */
+export declare function mapSkillFiles<T, R>(items: T[], read: (item: T) => Promise<R>, signal?: AbortSignal): Promise<R[]>;
 export declare class SkillConflictError extends Error {
     readonly code = "AUTOSKILL_SKILL_CONFLICT";
 }
@@ -41,7 +50,16 @@ export declare class SkillStore {
     private recover;
     private migrateLegacy;
     private entry;
-    list(): Promise<StoredSkill[]>;
+    discover(options?: {
+        readOnly?: boolean;
+        index?: boolean;
+        signal?: AbortSignal;
+    }): Promise<SkillFile[]>;
+    /** Read the current body and ownership from disk before exposing a selected skill. */
+    readFresh(file: Pick<SkillFile, "path" | "archived">, teamTrust?: Awaited<ReturnType<typeof readTeamTrust>>): Promise<StoredSkill | undefined>;
+    list(options?: {
+        readOnly?: boolean;
+    }): Promise<StoredSkill[]>;
     private find;
     private lock;
     private atomicFile;
